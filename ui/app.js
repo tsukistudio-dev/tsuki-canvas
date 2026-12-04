@@ -102,7 +102,7 @@ function renderCreate(root, extra) {
         h('div', { class: 'row' }, field('Steps', bind('steps', h('input', { type: 'number', min: 1, max: 150, value: st.steps }), true)), field('CFG', bind('cfg', h('input', { type: 'number', step: 0.5, value: st.cfg }), true)), field('Batch', bind('batch', h('input', { type: 'number', min: 1, max: 64, value: st.batch }), true))),
         field('Sampler', bind('sampler', Object.assign(h('select', {}, SAMPLERS.map((s) => h('option', {}, s))), { value: st.sampler }))),
         h('label', {}, 'Seed (-1 = random)'),
-        h('div', { class: 'row' }, bind('seed', h('input', { type: 'number', value: st.seed }), true), h('button', { class: 'b fix', title: 'Random', onclick: () => { st.seed = -1; draw(); } }, '🎲'), h('button', { class: 'b fix', title: 'Use last seed', onclick: () => { const last = [...S.jobs.values()].filter((j) => j.results?.length).sort((a, b) => b.created - a.created)[0]; if (last) { st.seed = last.results[0].seed; draw(); } } }, '↺')),
+        h('div', { class: 'row' }, bind('seed', h('input', { type: 'number', value: st.seed }), true), h('button', { class: 'b fix', title: 'Random seed', onclick: () => { st.seed = -1; draw(); } }, 'Random'), h('button', { class: 'b fix', title: 'Use last seed', onclick: () => { const last = [...S.jobs.values()].filter((j) => j.results?.length).sort((a, b) => b.created - a.created)[0]; if (last) { st.seed = last.results[0].seed; draw(); } } }, 'Last')),
         h('h3', {}, 'LoRA'),
         loraBlock(st, draw),
         h('h3', {}, 'ControlNet'),

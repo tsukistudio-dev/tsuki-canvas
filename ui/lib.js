@@ -31,3 +31,6 @@ export function pickImage(cb) {
   i.click();
 }
 export function loadImage(src) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; }); }
+// Element.append(null) would print "null"; drop empty children everywhere.
+const _append = Element.prototype.append;
+Element.prototype.append = function (...kids) { return _append.apply(this, kids.filter((k) => k != null && k !== false)); };
