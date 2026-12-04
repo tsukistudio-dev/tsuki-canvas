@@ -18,6 +18,11 @@ A free, open-source, local-first desktop studio for AI image generation and edit
 
 The app adds no content filter of its own. Models keep their own licenses and any API backend keeps its provider's rules.
 
+## Models and mature content
+- Universal model importer with header-based architecture detection (SD 1.x/2.x, SDXL and its Pony/Illustrious/NoobAI lineages, FLUX, SD3, LoRA/LyCORIS, VAE, ControlNet, IP-Adapter, embeddings, GGUF), Hugging Face and Civitai import, ComfyUI workflow import: [docs/MODELS.md](docs/MODELS.md)
+- Optional age-gated private workspace for adult original characters, with non-removable safeguards: [docs/MATURE.md](docs/MATURE.md)
+- What was actually tested: [docs/STATUS.md](docs/STATUS.md)
+
 ## Install
 
 Download `TsukiCanvas-*-nsis.exe` (installer) or `*-portable.exe` from the Releases page or the latest Actions run. The CPU engine is bundled. On first start, Settings > "Install / update engine" fetches the CUDA or Vulkan build that matches your GPU. Windows SmartScreen may warn because the exe is not code-signed.
