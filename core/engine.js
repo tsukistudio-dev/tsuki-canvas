@@ -3,6 +3,8 @@ import { EventEmitter } from 'node:events';
 import { loadSettings } from './settings.js';
 import { detectHardware } from './hardware.js';
 import { saveImage, newId } from './history.js';
+import { checkRequest, isRestricted, backendCapability, RATINGS } from './safeguards.js';
+import { saveMature, requireWritable } from './private.js';
 import * as sdcpp from './providers/sdcpp.js';
 import * as comfyui from './providers/comfyui.js';
 import * as a1111 from './providers/a1111.js';
@@ -68,9 +70,20 @@ export class Engine extends EventEmitter {
     const settings = loadSettings();
     const character = input.characterId ? this.stores.characters.get(input.characterId) : null;
     if (input.characterId && !character) throw new Error('Character not found');
-    const req = normalize(input, settings, character);
     const backend = input.backend || settings.backend;
     if (!providers[backend]) throw new Error(`Unknown backend ${backend}`);
+    // Safeguards run on the raw request AND the merged request, before anything is queued.
+    const rating = RATINGS.includes(input.rating) ? input.rating : 'sfw';
+    checkRequest({ ...input, rating }, character, settings);
+    const req = normalize({ ...input, rating }, settings, character);
+    req.rating = rating; req.attestOriginal = input.attestOriginal === true;
+    checkRequest(req, character, settings);
+    if (isRestricted(rating)) {
+      const cap = backendCapability(backend, settings);
+      if (!cap.restricted) throw new Error(`The "${backend}" backend does not allow this content (${cap.note}) Use a local backend.`);
+      if (cap.remoteConsent && !(settings.adult.allowRemote && input.allowRemote === true)) throw new Error('This backend is remote. Non-SFW prompts and images would leave this computer. Turn on "Allow remote processing for mature content" in Settings and confirm it for this request.');
+      requireWritable();
+    }
     const job = { id: newId(), status: 'queued', progress: 0, message: 'Queued', backend, req, results: [], error: null, created: Date.now(), ctrl: new AbortController() };
     this.jobs.set(job.id, job);
     this.queue.push(job);
@@ -108,7 +121,8 @@ export class Engine extends EventEmitter {
       const imgs = await providers[job.backend].generate(job.req, { settings, hw, signal: job.ctrl.signal, progress });
       const { init, mask, refs, controlnet, ...meta } = job.req;
       for (const im of imgs) {
-        const rec = saveImage(im.buffer, { ...meta, seed: im.seed, backend: job.backend, durationSec: Math.round((Date.now() - t0) / 1000), controlnet: controlnet ? { ...controlnet, image: undefined } : undefined, hadInit: !!init, hadMask: !!mask }, im.ext);
+        const save = isRestricted(job.req.rating) ? saveMature : saveImage;
+        const rec = save(im.buffer, { ...meta, seed: im.seed, backend: job.backend, durationSec: Math.round((Date.now() - t0) / 1000), controlnet: controlnet ? { ...controlnet, image: undefined } : undefined, hadInit: !!init, hadMask: !!mask, rating: job.req.rating || 'sfw', characterId: job.req.characterId }, im.ext);
         job.results.push(rec);
       }
       job.status = 'done'; job.progress = 1; job.message = `Done in ${Math.round((Date.now() - t0) / 1000)}s`;

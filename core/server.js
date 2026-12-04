@@ -12,10 +12,13 @@ import { Engine, providers, hardware } from './engine.js';
 import { installEngine } from './installer.js';
 import * as sdcpp from './providers/sdcpp.js';
 import { listRemoteModels } from './providers/comfyui.js';
+import { checkCharacter, backendCapability, RATINGS, RATING_LABELS } from './safeguards.js';
+import * as priv from './private.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.ico': 'image/x-icon' };
 
+const readNotes = () => { try { return JSON.parse(fs.readFileSync(files.modelNotes, 'utf8')); } catch { return {}; } };
 export function createServer({ token = '' } = {}) {
   ensureDirs(loadSettings().modelsDir);
   const stores = { characters: jsonStore(files.characters), presets: jsonStore(files.presets) };
@@ -48,9 +51,18 @@ export function createServer({ token = '' } = {}) {
     'GET /api/status': async () => ({ app: 'Tsuki Canvas', version: JSON.parse(fs.readFileSync(path.join(UI_DIR, '..', 'package.json'), 'utf8')).version, data: dirs.data, modelsDir: modelsRoot(loadSettings()), engine: await sdcpp.test(loadSettings()) }),
     'GET /api/hardware': async () => hardware(true),
     'GET /api/settings': async () => publicSettings(loadSettings()),
-    'PUT /api/settings': async ({ body }) => { const s = saveSettings(stripMasked(body)); ensureDirs(s.modelsDir); return publicSettings(s); },
+    'PUT /api/settings': async ({ body }) => { const clean = stripMasked(body); if (clean.adult) { delete clean.adult.confirmed; delete clean.adult.confirmedAt; } const s = saveSettings(clean); ensureDirs(s.modelsDir); return publicSettings(s); },
     'POST /api/backend/test': async ({ body }) => { const s = loadSettings(); const b = body.backend || s.backend; return providers[b]?.test ? providers[b].test(s) : { ok: true, message: 'No test available' }; },
-    'GET /api/models': async () => listModels(loadSettings()),
+    'GET /api/models': async () => listModels(loadSettings(), readNotes()),
+    'POST /api/models/note': async ({ body }) => { const n = readNotes(); const name = path.basename(String(body.name || '')); if (!name) throw new Error('name required'); n[name] = { tags: (body.tags || []).map(String).slice(0, 12), text: String(body.text || '').slice(0, 300) }; fs.writeFileSync(files.modelNotes, JSON.stringify(n, null, 2)); return n[name]; },
+    'GET /api/adult': async () => { const s = loadSettings(); return { adult: s.adult, ratings: RATINGS.map((r) => ({ id: r, label: RATING_LABELS[r] })), vault: priv.vaultStatus(), backends: Object.fromEntries(['sdcpp', 'comfyui', 'a1111', 'openai'].map((b) => [b, backendCapability(b, s)])), active: s.backend, safeguards: ['Content involving minors is blocked and cannot be enabled.', 'Intimate depictions of real people are blocked and cannot be enabled.', 'Non-SFW ratings need an adult original-character profile (age 18+, marked fictional).', 'These are text and profile checks, not image recognition.'] }; },
+    'POST /api/adult/confirm': async ({ body }) => { if (body.confirm18 !== true) throw new Error('Confirm that you are 18 or older.'); return publicSettings(saveSettings({ adult: { confirmed: true, confirmedAt: Date.now() } })).adult; },
+    'POST /api/adult/revoke': async () => { priv.lock(); return publicSettings(saveSettings({ adult: { confirmed: false, confirmedAt: 0 } })).adult; },
+    'POST /api/vault/setup': async ({ body }) => { priv.setupVault(body.password); return priv.vaultStatus(); },
+    'POST /api/vault/unlock': async ({ body }) => { priv.unlock(body.password); return priv.vaultStatus(); },
+    'POST /api/vault/lock': async () => { priv.lock(); return priv.vaultStatus(); },
+    'GET /api/mature': async ({ url }) => { if (!loadSettings().adult.confirmed) throw new Error('Confirm age 18+ in Settings > Mature content first.'); try { return priv.listMature({ rating: url.searchParams.get('rating') || '' }); } catch (e) { if (e.message === 'Locked') throw new Error('The private workspace is locked.'); throw e; } },
+    'DELETE /api/mature': async ({ url }) => { priv.deleteMature(url.searchParams.get('id')); return { ok: true }; },
     'GET /api/models/remote': async () => listRemoteModels(loadSettings()),
     'GET /api/catalog': async () => CATALOG,
     'POST /api/models/catalog': async ({ body }) => {
@@ -87,7 +99,7 @@ export function createServer({ token = '' } = {}) {
     'PATCH /api/history': async ({ url, body }) => updateRecord(url.searchParams.get('id'), { favorite: !!body.favorite }),
     'DELETE /api/history': async ({ url }) => { deleteRecord(url.searchParams.get('id')); return { ok: true }; },
     'GET /api/characters': async () => stores.characters.list(),
-    'POST /api/characters': async ({ body }) => { if (!body.name) throw new Error('Name required'); return stores.characters.upsert(body); },
+    'POST /api/characters': async ({ body }) => { if (!body.name) throw new Error('Name required'); checkCharacter(body); return stores.characters.upsert(body); },
     'DELETE /api/characters': async ({ url }) => { stores.characters.remove(url.searchParams.get('id')); return { ok: true }; },
     'GET /api/presets': async () => stores.presets.list(),
     'POST /api/presets': async ({ body }) => { if (!body.name) throw new Error('Name required'); return stores.presets.upsert(body); },
@@ -110,6 +122,11 @@ export function createServer({ token = '' } = {}) {
         clients.add(res);
         req.on('close', () => clients.delete(res));
         return;
+      }
+      if (url.pathname.startsWith('/api/mature-image/')) {
+        if (!loadSettings().adult.confirmed) { res.writeHead(403); return res.end(); }
+        try { const f = decodeURIComponent(url.pathname.slice('/api/mature-image/'.length)); const buf = priv.readMatureImage(f); res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'image/png', 'Cache-Control': 'no-store' }); return res.end(buf); }
+        catch { res.writeHead(404); return res.end(); }
       }
       if (url.pathname.startsWith('/api/image/')) {
         const p = imagePath(decodeURIComponent(url.pathname.slice('/api/image/'.length)));

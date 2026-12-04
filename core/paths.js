@@ -28,4 +28,5 @@ export const files = {
   settings: path.join(DATA, 'settings.json'),
   characters: path.join(DATA, 'characters.json'),
   presets: path.join(DATA, 'presets.json'),
+  modelNotes: path.join(DATA, 'model-notes.json'),
 };

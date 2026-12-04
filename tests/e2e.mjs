@@ -71,6 +71,34 @@ try {
   // 8. error path: missing model reports a clear message
   j = await waitJob((await call('POST', '/generate', { ...base, model: 'nope.gguf', prompt: 'x' })).id, 'err');
   ok('missing model gives a clear error', j.status === 'error' && /not found/i.test(j.error), j.error);
+  // 8b. mature-content path with the real engine. A neutral prompt: this tests routing, gating and encryption, not what a model can draw.
+  const refuses = async (body) => { try { await call('POST', '/generate', body); return false; } catch (e) { return e.message; } };
+  const mb = { ...base, mode: 'txt2img', prompt: 'portrait of a woman in a studio, soft light', seed: 5, rating: 'boudoir' };
+  ok('mature request refused before age confirmation', !!(await refuses(mb)));
+  ok('age confirmation requires the box', await call('POST', '/adult/confirm', { confirm18: false }).then(() => false, () => true));
+  await call('POST', '/adult/confirm', { confirm18: true });
+  ok('mature request refused without a character', !!(await refuses(mb)));
+  ok('minor character profile rejected', await call('POST', '/characters', { name: 'x', age: 16, fictional: true }).then(() => false, () => true));
+  const kid = await call('POST', '/characters', { name: 'Okay', age: 25, fictional: true, prompt: 'adult woman' });
+  ok('minor wording refused for an adult profile', !!(await refuses({ ...mb, characterId: kid.id, prompt: 'a 14 year old girl' })));
+  ok('OpenAI backend refuses mature ratings', !!(await refuses({ ...mb, characterId: kid.id, backend: 'openai' })));
+  await call('POST', '/vault/setup', { password: 'e2e test password' });
+  const pubBefore = (await call('GET', '/history')).length;
+  j = await waitJob((await call('POST', '/generate', { ...mb, characterId: kid.id })).id, 'mature');
+  ok('mature generation with the real engine', j.status === 'done' && j.results.length === 1, j.error || '');
+  const mrec = j.results?.[0];
+  ok('result routed to mature collection, not public history', mrec?.collection === 'mature' && (await call('GET', '/history')).length === pubBefore);
+  const mdir = `${process.env.TSUKI_HOME}/mature`;
+  const mf = fs.readdirSync(mdir);
+  ok('mature files are encrypted on disk (no PNG signature, no plaintext prompt)', mf.length >= 2 && mf.every((n) => n.endsWith('.enc') && !fs.readFileSync(`${mdir}/${n}`).includes('PNG') && !fs.readFileSync(`${mdir}/${n}`).includes('studio')), mf.join(','));
+  const served = Buffer.from(await (await fetch(`http://127.0.0.1:${port}/api/mature-image/${mrec.file}`)).arrayBuffer());
+  ok('mature image decrypts and serves as a valid PNG', pngInfo(served).sig && pngInfo(served).w === 256);
+  await call('POST', '/vault/lock');
+  ok('locked vault: gallery refused', await call('GET', '/mature').then(() => false, () => true));
+  ok('locked vault: generation refused', !!(await refuses({ ...mb, characterId: kid.id })));
+  ok('locked vault: image URL refused', (await fetch(`http://127.0.0.1:${port}/api/mature-image/${mrec.file}`)).status === 404);
+  await call('POST', '/vault/unlock', { password: 'e2e test password' });
+  ok('unlock restores the gallery', (await call('GET', '/mature')).length === 1);
   if (full) {
     // 9. upscale
     const t = await call('POST', '/models/catalog', { id: 'esrgan-x4' });

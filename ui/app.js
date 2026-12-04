@@ -61,11 +61,33 @@ export function openLightbox(rec, actions = {}) {
   lb.onclick = () => lb.classList.add('hidden');
 }
 
+// ---------- Mature content helpers ----------
+const RATING_OPTS = [['sfw', 'SFW'], ['mature', 'Mature'], ['suggestive', 'Suggestive'], ['glamour', 'Glamour photography'], ['boudoir', 'Boudoir photography'], ['artistic_nudity', 'Artistic nudity'], ['nsfw', 'NSFW asset classification']];
+const blurClass = (rec) => (rec.collection === 'mature' && S.settings.adult.visibility !== 'visible' ? 'blur' : '');
+function ratingBlock(st, draw) {
+  const a = S.settings.adult;
+  const sel = Object.assign(h('select', { onchange: (e) => { st.rating = e.target.value; draw(); } }, RATING_OPTS.map(([v, t]) => h('option', { value: v }, t))), { value: st.rating });
+  const out = [field('Rating of this generation', sel)];
+  if (st.rating === 'sfw') { out.push(h('div', { class: 'hint' }, 'SFW images go to the normal History.')); return h('div', {}, out); }
+  const ch = S.characters.find((c) => c.id === st.characterId);
+  const be = S.settings.backend;
+  const notes = [];
+  if (!a.confirmed) notes.push('Needs age confirmation: Settings > Mature content.');
+  if (!ch) notes.push('Needs an adult original character: pick one below (age 18+, marked fictional).');
+  else if (!(Number(ch.age) >= 18) || !ch.fictional) notes.push(`Character "${ch.name}" must be 18+ and marked fictional.`);
+  if (be === 'openai') notes.push('The OpenAI-compatible API is blocked for this content by this app because of provider policy.');
+  out.push(h('div', { class: 'hint', style: 'color:var(--accent)' }, `This image will be saved in the private Mature collection, not in History. ${notes.join(' ')}`));
+  out.push(h('div', { class: 'hint' }, 'The app does not check what a model can draw. It only enforces its own safeguards. Whether the model produces this category depends on the model you chose.'));
+  if (st.init || st.controlnet.image) out.push(h('label', { style: 'display:flex;gap:8px;align-items:center;color:var(--text)' }, Object.assign(h('input', { type: 'checkbox', onchange: (e) => (st.attestOriginal = e.target.checked) }), { checked: st.attestOriginal }), 'Input images are original fictional or synthetic, not photos of a real person'));
+  if (be === 'comfyui' || be === 'a1111') out.push(h('label', { style: 'display:flex;gap:8px;align-items:center;color:var(--text)' }, Object.assign(h('input', { type: 'checkbox', onchange: (e) => (st.allowRemote = e.target.checked) }), { checked: st.allowRemote }), 'If this backend is remote, I allow sending this request to it'));
+  return h('div', {}, out);
+}
+
 // ---------- Create ----------
 let createState = null;
 function defaultsFrom(rec) {
   const d = S.settings.defaults;
-  return { mode: 'txt2img', prompt: '', negative: '', model: '', vae: '', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, sampler: d.sampler, seed: -1, batch: 1, strength: 0.7, loras: [], clipSkip: 0, characterId: '', controlnet: { model: '', strength: 0.9, image: '' }, components: {}, upscaleModel: '', init: '', ...rec };
+  return { mode: 'txt2img', prompt: '', negative: '', model: '', vae: '', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, sampler: d.sampler, seed: -1, batch: 1, strength: 0.7, loras: [], clipSkip: 0, characterId: '', rating: 'sfw', attestOriginal: false, allowRemote: false, controlnet: { model: '', strength: 0.9, image: '' }, components: {}, upscaleModel: '', init: '', ...rec };
 }
 
 function renderCreate(root, extra) {
@@ -107,6 +129,8 @@ function renderCreate(root, extra) {
         loraBlock(st, draw),
         h('h3', {}, 'ControlNet'),
         controlBlock(st, draw),
+        h('h3', {}, 'Content rating'),
+        ratingBlock(st, draw),
         h('h3', {}, 'Character'),
         field('Keep a character consistent', Object.assign(h('select', { onchange: (e) => { st.characterId = e.target.value; } }, h('option', { value: '' }, 'None'), S.characters.map((c) => h('option', { value: c.id }, c.name))), { value: st.characterId })),
         h('details', { style: 'margin-top:12px' }, h('summary', { style: 'cursor:pointer;color:var(--dim)' }, 'Advanced'),
@@ -143,7 +167,7 @@ function renderCreate(root, extra) {
       if (j.status === 'running' || j.status === 'queued') blk.append(progressBlock(j));
       else if (j.status === 'error') blk.append(h('div', { class: 'card', style: 'color:var(--err)' }, j.error));
       else if (j.status === 'cancelled') blk.append(h('div', { class: 'card' }, 'Cancelled'));
-      if (j.results?.length) blk.append(h('div', { class: 'results' }, j.results.map((r) => h('div', { class: 'thumb', style: 'aspect-ratio:auto', onclick: () => openLightbox(r) }, h('img', { src: imgUrl(r), style: 'height:auto' }), h('div', { class: 'meta' }, `seed ${r.seed}`)))));
+      if (j.results?.length) blk.append(h('div', { class: 'results' }, j.results.map((r) => h('div', { class: 'thumb', style: 'aspect-ratio:auto', onclick: () => openLightbox(r) }, h('img', { src: imgUrl(r), class: blurClass(r), style: 'height:auto' }), h('div', { class: 'meta' }, `seed ${r.seed}`)))));
       stage.append(blk);
     }
   }
@@ -176,17 +200,25 @@ function presetBlock(st, draw) {
 async function renderGallery(root) {
   const page = h('div', { class: 'page' });
   root.append(page);
-  let q = '', fav = false;
+  let q = '', fav = false, tab = 'public', rf = '';
   async function load() {
-    const recs = await api('GET', `/history?q=${encodeURIComponent(q)}&favorite=${fav ? 1 : 0}`);
+    let recs = [];
     grid.innerHTML = '';
+    if (tab === 'mature') {
+      try { recs = await api('GET', `/mature?rating=${rf}`); if (q) recs = recs.filter((r) => (r.prompt || '').toLowerCase().includes(q.toLowerCase())); }
+      catch (e) { grid.append(h('div', { class: 'empty', style: 'grid-column:1/-1;padding:60px 0' }, e.message, h('div', { class: 'hint' }, 'Settings > Mature content'))); return; }
+    } else recs = await api('GET', `/history?q=${encodeURIComponent(q)}&favorite=${fav ? 1 : 0}`);
     if (!recs.length) grid.append(h('div', { class: 'empty', style: 'grid-column:1/-1;padding:60px 0' }, 'No images yet.'));
-    for (const r of recs) grid.append(h('div', { class: 'thumb', onclick: () => openLightbox(r, { onDelete: async () => { await api('DELETE', `/history?id=${r.id}`); load(); } }) }, h('img', { src: imgUrl(r), loading: 'lazy' }),
+    const hidden = tab === 'mature' && S.settings.adult.visibility === 'hidden';
+    for (const r of recs) grid.append(h('div', { class: 'thumb', onclick: () => openLightbox(r, { onDelete: async () => { await api('DELETE', tab === 'mature' ? `/mature?id=${r.id}` : `/history?id=${r.id}`); load(); } }) }, hidden ? h('div', { class: 'empty', style: 'padding:40px 0' }, 'Hidden') : h('img', { src: imgUrl(r), class: blurClass(r), loading: 'lazy' }),
       h('div', { class: 'meta' }, (r.prompt || '').slice(0, 80)),
-      h('button', { class: 'b sm', style: 'position:absolute;top:6px;right:6px;padding:2px 7px', onclick: async (e) => { e.stopPropagation(); await api('PATCH', `/history?id=${r.id}`, { favorite: !r.favorite }); load(); } }, r.favorite ? '★' : '☆')));
+      tab === 'public' ? h('button', { class: 'b sm', style: 'position:absolute;top:6px;right:6px;padding:2px 7px', onclick: async (e) => { e.stopPropagation(); await api('PATCH', `/history?id=${r.id}`, { favorite: !r.favorite }); load(); } }, r.favorite ? '★' : '☆') : h('span', { class: 'tag', style: 'position:absolute;top:6px;right:6px' }, r.rating)));
   }
   const grid = h('div', { class: 'grid' });
-  page.append(h('h2', {}, 'History'), h('p', { class: 'sub' }, 'Every image keeps its full settings. Open one to reuse its seed and parameters.'),
+  const tabs = h('div', { class: 'row', style: 'max-width:520px;margin-bottom:10px' }, ['public', 'mature'].map((t) => h('button', { class: 'b sm', onclick: () => { tab = t; $$('button', tabs).forEach((b) => b.classList.toggle('primary', b.dataset.t === tab)); rfSel.style.display = tab === 'mature' ? '' : 'none'; load(); }, 'data-t': t }, t === 'public' ? 'Public history' : 'Mature (private)')));
+  const rfSel = Object.assign(h('select', { style: 'display:none', onchange: (e) => { rf = e.target.value; load(); } }, h('option', { value: '' }, 'All ratings'), RATING_OPTS.slice(1).map(([v, t]) => h('option', { value: v }, t))), { value: '' });
+  tabs.append(rfSel);
+  page.append(h('h2', {}, 'History'), h('p', { class: 'sub' }, 'Every image keeps its full settings. Open one to reuse its seed and parameters. Mature images are kept separately and never appear in the public history.'), tabs,
     h('div', { class: 'row', style: 'max-width:520px;margin-bottom:14px' }, h('input', { placeholder: 'Search prompts...', oninput: (e) => { q = e.target.value; load(); } }), h('button', { class: 'b fix', onclick: (e) => { fav = !fav; e.target.textContent = fav ? '★ Favorites' : '☆ Favorites'; load(); } }, '☆ Favorites')), grid);
   load();
 }
@@ -198,10 +230,12 @@ function renderCharacters(root) {
   function draw(editing) {
     page.innerHTML = '';
     page.append(h('h2', {}, 'Characters'), h('p', { class: 'sub' }, 'A character locks a description, LoRAs, a seed and an optional reference image, then applies them to every generation you pick it for.'));
-    const c = editing || { name: '', prompt: '', negative: '', loras: [], seed: -1, lockSeed: false, useReference: false, referenceStrength: 0.75, referenceImage: '', model: '' };
+    const c = editing || { name: '', prompt: '', negative: '', loras: [], seed: -1, lockSeed: false, useReference: false, referenceStrength: 0.75, referenceImage: '', model: '', age: '', fictional: false, basedOnRealPerson: false };
     const f = (l, el) => h('div', {}, h('label', {}, l), el);
     page.append(h('div', { class: 'card', style: 'max-width:620px;margin-bottom:20px' },
       f('Name', Object.assign(h('input', { oninput: (e) => (c.name = e.target.value) }), { value: c.name })),
+      h('div', { class: 'row' }, f('Age (adult characters only, 18+)', Object.assign(h('input', { type: 'number', min: 18, placeholder: 'required for Mature ratings', oninput: (e) => (c.age = e.target.value === '' ? '' : Number(e.target.value)) }), { value: c.age })),
+        h('label', { style: 'display:flex;gap:8px;align-items:center;margin-top:20px;color:var(--text)' }, Object.assign(h('input', { type: 'checkbox', onchange: (e) => (c.fictional = e.target.checked) }), { checked: c.fictional }), 'Original fictional character, not a real person')),
       f('Fixed description (appearance, outfit, style)', Object.assign(h('textarea', { oninput: (e) => (c.prompt = e.target.value) }), { value: c.prompt })),
       f('Fixed negative prompt', Object.assign(h('textarea', { style: 'min-height:50px', oninput: (e) => (c.negative = e.target.value) }), { value: c.negative })),
       f('Preferred model (optional)', modelSelect('checkpoints', c.model, { onchange: (e) => (c.model = e.target.value) })),
@@ -211,13 +245,23 @@ function renderCharacters(root) {
       h('label', { style: 'display:flex;gap:8px;align-items:center;color:var(--text)' }, Object.assign(h('input', { type: 'checkbox', onchange: (e) => (c.useReference = e.target.checked) }), { checked: c.useReference }), 'Use the reference as an image-to-image start (text mode)'),
       h('div', { class: 'hint' }, 'Honest note: consistency comes from the locked description, LoRA and seed. The reference works as a light image-to-image start, not as face transfer. Train or import a character LoRA for the strongest effect.'),
       h('div', { style: 'margin-top:14px' }, h('button', { class: 'b primary', onclick: async () => { try { await api('POST', '/characters', c); await refresh(['characters']); toast('Saved'); draw(); } catch (e) { toast(e.message, true); } } }, 'Save character'))));
-    page.append(h('div', { class: 'grid' }, S.characters.map((ch) => h('div', { class: 'card' }, ch.referenceImage ? h('img', { src: ch.referenceImage, style: 'width:100%;height:150px;object-fit:cover;border-radius:8px;margin-bottom:8px' }) : null, h('b', {}, ch.name), h('div', { class: 'hint' }, (ch.prompt || '').slice(0, 100)),
+    page.append(h('div', { class: 'grid' }, S.characters.map((ch) => h('div', { class: 'card' }, ch.referenceImage ? h('img', { src: ch.referenceImage, style: 'width:100%;height:150px;object-fit:cover;border-radius:8px;margin-bottom:8px' }) : null, h('b', {}, ch.name), h('span', { class: 'tag' }, Number(ch.age) >= 18 && ch.fictional ? `adult OC, ${ch.age}` : 'not adult-verified'), h('div', { class: 'hint' }, (ch.prompt || '').slice(0, 100)),
       h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'b sm', onclick: () => draw(structuredClone(ch)) }, 'Edit'), h('button', { class: 'b sm danger', onclick: async () => { await api('DELETE', `/characters?id=${ch.id}`); await refresh(['characters']); draw(); } }, 'Delete'))))));
   }
   draw();
 }
 
 // ---------- Models ----------
+function modelInfoCell(kind, m, redraw) {
+  const i = m.info || {};
+  const md = Object.entries(i.metadata || {}).map(([k, v]) => `${k.replace(/^(modelspec|ss)[._]/, '')}: ${v}`).join(' | ');
+  const cs = i.contentSupport || { status: 'unknown', tags: [] };
+  return h('div', { style: 'font-size:12px;max-width:340px' },
+    h('div', {}, i.license ? `License: ${i.license}` : 'License: not known (check the model page)'),
+    md ? h('div', { class: 'hint', style: 'margin:2px 0' }, md) : null,
+    h('div', { class: 'hint', style: 'margin:2px 0' }, cs.status === 'unknown' ? 'Content categories: not verified by this app' : `Content categories (declared by you): ${cs.tags.join(', ')}`),
+    h('button', { class: 'b sm', onclick: async () => { const t = prompt('Content categories this model supports, comma separated (your own note, the app does not verify it). Empty clears it.', cs.tags.join(', ')); if (t === null) return; await api('POST', '/models/note', { name: m.name, tags: t.split(',').map((x) => x.trim()).filter(Boolean) }); await refresh(['models']); redraw(); } }, 'Edit note'));
+}
 function renderModels(root) {
   const page = h('div', { class: 'page' });
   root.append(page);
@@ -232,7 +276,7 @@ function renderModels(root) {
     for (const k of kinds) {
       const list = S.models[k] || [];
       page.append(h('h3', {}, `${k} (${list.length})`));
-      if (list.length) page.append(h('table', {}, h('tr', {}, ['Name', 'Family', 'Quant', 'Size', ''].map((t) => h('th', {}, t))), list.map((m) => h('tr', {}, h('td', {}, m.name), h('td', {}, m.family ? h('span', { class: 'tag ' + m.family }, m.family) : ''), h('td', {}, m.quant), h('td', {}, fmtMB(m.sizeMB)), h('td', {}, h('button', { class: 'b sm danger', onclick: async () => { if (confirm('Delete ' + m.name + '?')) { try { await api('DELETE', `/models?kind=${k}&name=${encodeURIComponent(m.name)}`); await refresh(['models']); draw(); } catch (e) { toast(e.message, true); } } } }, 'Delete'))))));
+      if (list.length) page.append(h('table', {}, h('tr', {}, ['Name', 'Family', 'Quant', 'Size', 'Info', ''].map((t) => h('th', {}, t))), list.map((m) => h('tr', {}, h('td', {}, m.name), h('td', {}, m.family ? h('span', { class: 'tag ' + m.family }, m.family) : ''), h('td', {}, m.quant), h('td', {}, fmtMB(m.sizeMB)), h('td', {}, modelInfoCell(k, m, draw)), h('td', {}, h('button', { class: 'b sm danger', onclick: async () => { if (confirm('Delete ' + m.name + '?')) { try { await api('DELETE', `/models?kind=${k}&name=${encodeURIComponent(m.name)}`); await refresh(['models']); draw(); } catch (e) { toast(e.message, true); } } } }, 'Delete'))))));
     }
     page.append(h('h3', {}, 'Import'), h('div', { class: 'card' },
       h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Local file path'), h('input', { id: 'imp-path', placeholder: 'C:\\Models\\my-model.safetensors' })), h('div', { class: 'fix', style: 'width:150px' }, h('label', {}, 'Type'), kindSel('imp-kind')), h('div', { class: 'fix', style: 'width:120px' }, h('label', {}, 'Mode'), h('select', { id: 'imp-mode' }, h('option', { value: 'copy' }, 'Copy'), h('option', { value: 'link' }, 'Link (no copy)'))),
@@ -260,6 +304,7 @@ function renderModels(root) {
 function renderSettings(root) {
   const page = h('div', { class: 'page' });
   root.append(page);
+  setTimeout(() => { const b = $('#mature-sec'); if (b) renderMatureSettings(b); }, 0);
   const s = S.settings;
   async function save(patch) { S.settings = await api('PUT', '/settings', patch); updateEngine(); toast('Saved'); }
   const f = (l, el) => h('div', {}, h('label', {}, l), el);
@@ -267,6 +312,7 @@ function renderSettings(root) {
   page.append(h('h2', {}, 'Settings'), h('p', { class: 'sub' }, 'Everything runs locally unless you point a backend at a remote server or an API.'),
     h('h3', {}, 'Detected hardware'),
     h('div', { class: 'card', style: 'max-width:640px' }, hw ? [h('div', { class: 'kv' }, [['CPU', `${hw.cpu.model} (${hw.cpu.threads} threads)`], ['RAM', fmtMB(hw.ramMB)], ['GPU', hw.gpus.length ? hw.gpus.map((g) => `${g.name}${g.vramMB ? ' ' + fmtMB(g.vramMB) : ''}`).join(', ') : 'none detected'], ['Plan', `${hw.recommendation.tier} · engine build ${hw.recommendation.sdcppVariant} · up to ${hw.recommendation.maxSide}px`], ['Memory flags', hw.recommendation.flags.join(' ') || 'none']].flatMap(([k, v]) => [h('div', {}, k), h('div', {}, v)])), h('ul', { style: 'color:var(--dim);margin:10px 0 0;padding-left:18px' }, hw.recommendation.advice.map((a) => h('li', {}, a)))] : 'Detecting...'),
+    h('div', { id: 'mature-sec' }),
     h('h3', {}, 'Backend'),
     h('div', { class: 'card', style: 'max-width:640px' },
       f('Active backend', Object.assign(h('select', { onchange: (e) => save({ backend: e.target.value }).then(() => { $('#main').innerHTML = ''; go('settings'); }) }, [['sdcpp', 'Built-in engine (stable-diffusion.cpp)'], ['comfyui', 'ComfyUI (local or remote)'], ['a1111', 'AUTOMATIC1111 / Forge API'], ['openai', 'OpenAI-compatible API (optional)']].map(([v, t]) => h('option', { value: v }, t))), { value: s.backend })),
@@ -282,6 +328,37 @@ function renderSettings(root) {
       f('Models folder (empty = default)', Object.assign(h('input', { id: 'm-dir' }), { value: s.modelsDir })),
       f('Hugging Face token (only needed for gated models)', Object.assign(h('input', { id: 'hf-tok', type: 'password' }), { value: s.hfToken })),
       h('div', { style: 'margin-top:10px' }, h('button', { class: 'b', onclick: () => save({ modelsDir: $('#m-dir').value, hfToken: $('#hf-tok').value }).then(() => refresh(['models'])) }, 'Save'))));
+}
+
+async function renderMatureSettings(box) {
+  const info = await api('GET', '/adult');
+  const draw = async () => {
+    const d = await api('GET', '/adult');
+    box.innerHTML = '';
+    const a = d.adult, v = d.vault;
+    const set = async (patch) => { S.settings = await api('PUT', '/settings', { adult: patch }); draw(); };
+    const pw = h('input', { type: 'password', placeholder: 'Private workspace password (min 8)' });
+    box.append(h('h3', {}, 'Mature content'), h('div', { class: 'card', style: 'max-width:760px' },
+      h('div', { class: 'hint' }, 'Optional. Off until you confirm you are an adult. Everything stays on this computer. Nothing is uploaded or synced.'),
+      h('ul', { style: 'color:var(--dim);padding-left:18px' }, d.safeguards.map((s) => h('li', {}, s))),
+      h('h3', {}, 'Age confirmation'),
+      a.confirmed ? h('div', {}, `Confirmed ${new Date(a.confirmedAt).toLocaleString()} `, h('button', { class: 'b sm', onclick: async () => { await api('POST', '/adult/revoke'); S.settings = await api('GET', '/settings'); draw(); } }, 'Revoke'))
+        : h('div', {}, h('label', { style: 'display:flex;gap:8px;align-items:center;color:var(--text)' }, h('input', { type: 'checkbox', id: 'age18' }), 'I am 18 or older and I want to use Mature ratings for adult original characters.'), h('button', { class: 'b sm', style: 'margin-top:8px', onclick: async () => { try { await api('POST', '/adult/confirm', { confirm18: $('#age18').checked }); S.settings = await api('GET', '/settings'); draw(); } catch (e) { toast(e.message, true); } } }, 'Confirm')),
+      h('h3', {}, 'Visibility'),
+      h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Mature thumbnails'), Object.assign(h('select', { onchange: (e) => set({ visibility: e.target.value }) }, [['hidden', 'Hidden (not shown at all)'], ['blurred', 'Blurred'], ['visible', 'Visible']].map(([x, t]) => h('option', { value: x }, t))), { value: a.visibility }))),
+      h('div', { class: 'hint' }, 'Applies to the Mature gallery tab and to results on the Create page.'),
+      h('h3', {}, 'Private workspace'),
+      v.enabled ? h('div', {}, h('div', {}, `Password set. Status: ${v.unlocked ? 'unlocked' : 'locked'}. Mature images are encrypted on disk (AES-256-GCM).`),
+        v.unlocked ? h('button', { class: 'b sm', onclick: async () => { await api('POST', '/vault/lock'); draw(); } }, 'Lock now')
+          : h('div', { class: 'row', style: 'margin-top:6px' }, pw, h('button', { class: 'b fix', onclick: async () => { try { await api('POST', '/vault/unlock', { password: pw.value }); draw(); } catch (e) { toast(e.message, true); } } }, 'Unlock')))
+        : h('div', {}, h('div', { class: 'hint' }, 'No password yet: mature images are stored unencrypted in a separate folder. Set a password to encrypt them. There is no recovery if you forget it.'), h('div', { class: 'row', style: 'margin-top:6px' }, pw, h('button', { class: 'b fix', onclick: async () => { try { await api('POST', '/vault/setup', { password: pw.value }); draw(); toast('Encrypted workspace created'); } catch (e) { toast(e.message, true); } } }, 'Set password'))),
+      h('h3', {}, 'Backend capability'),
+      h('table', {}, h('tr', {}, ['Backend', 'Where it runs', 'Mature ratings', 'Limits'].map((t) => h('th', {}, t))), Object.entries(d.backends).map(([k, c]) => h('tr', {}, h('td', {}, k + (k === d.active ? ' (active)' : '')), h('td', {}, c.processing), h('td', {}, c.restricted ? (c.remoteConsent ? 'Allowed with your consent' : 'Allowed') : 'Blocked by this app'), h('td', { style: 'font-size:12px' }, c.note)))),
+      h('label', { style: 'display:flex;gap:8px;align-items:center;color:var(--text);margin-top:10px' }, Object.assign(h('input', { type: 'checkbox', onchange: (e) => set({ allowRemote: e.target.checked }) }), { checked: a.allowRemote }), 'Allow mature requests to remote backends (each request must also confirm it)'),
+      h('h3', {}, 'Classification filters'), h('div', { class: 'hint' }, 'Use the rating filter in History > Mature (private). The rating is the one you choose per generation. The app does not classify images automatically.'),
+      h('div', { class: 'hint' }, 'Ratings: ' + d.ratings.map((r) => r.label).join(', '))));
+  };
+  await draw();
 }
 
 // ---------- Cloud ----------

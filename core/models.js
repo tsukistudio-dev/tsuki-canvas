@@ -21,6 +21,33 @@ function safetensorsKeys(file) {
   } catch { return null; } finally { fs.closeSync(fd); }
 }
 
+// Facts we can actually read: safetensors __metadata__ (if the author wrote any), license from our catalog.
+// We do NOT know what a model can or cannot draw. That is shown as "unknown" unless the user records a note.
+function safetensorsMeta(file) {
+  if (!/\.(safetensors|sft)$/i.test(file)) return {};
+  const fd = fs.openSync(file, 'r');
+  try {
+    const lb = Buffer.alloc(8); fs.readSync(fd, lb, 0, 8, 0);
+    const len = Number(lb.readBigUInt64LE()); if (len <= 0 || len > 64 * 1024 * 1024) return {};
+    const buf = Buffer.alloc(len); fs.readSync(fd, buf, 0, len, 8);
+    const md = JSON.parse(buf.toString('utf8')).__metadata__ || {};
+    const pick = {};
+    for (const k of ['modelspec.title', 'modelspec.author', 'modelspec.license', 'modelspec.architecture', 'ss_base_model_version', 'ss_sd_model_name', 'ss_network_module', 'ss_output_name']) if (md[k]) pick[k] = String(md[k]).slice(0, 120);
+    return pick;
+  } catch { return {}; } finally { fs.closeSync(fd); }
+}
+export function modelInfo(file, catalog, notes) {
+  const base = path.basename(file);
+  const cat = catalog.find((c) => (c.saveAs || c.file) === base);
+  const note = notes[base] || null;
+  return {
+    license: cat?.license || null, source: cat ? `huggingface.co/${cat.repo}` : null,
+    metadata: safetensorsMeta(file),
+    userNote: note, // { tags: [...], text } written by the user, shown as "declared by you"
+    contentSupport: note?.tags?.length ? { status: 'declared by you', tags: note.tags } : { status: 'unknown', tags: [] },
+  };
+}
+
 export function detectFamily(file, size) {
   const name = path.basename(file).toLowerCase();
   let family = 'unknown';
@@ -57,7 +84,7 @@ function walk(dir, out = []) {
   return out;
 }
 
-export function listModels(settings) {
+export function listModels(settings, notes = {}) {
   const root = modelsRoot(settings);
   const out = {};
   for (const [key, folder] of Object.entries(MODEL_KINDS)) {
@@ -69,7 +96,7 @@ export function listModels(settings) {
       return {
         name: rel, path: p, sizeMB: Math.round(st.size / 1048576), kind: key,
         family: ['checkpoints', 'loras', 'controlnet'].includes(key) ? detectFamily(p, st.size) : undefined,
-        quant: quant.toLowerCase(), modified: st.mtimeMs,
+        quant: quant.toLowerCase(), modified: st.mtimeMs, info: modelInfo(p, CATALOG, notes),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));
   }

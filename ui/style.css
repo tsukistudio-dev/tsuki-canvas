@@ -52,3 +52,6 @@ canvas{display:block;max-width:100%;touch-action:none;cursor:crosshair}
 .kv{display:grid;grid-template-columns:100px 1fr;gap:4px 10px;font-size:12px}.kv div:nth-child(odd){color:var(--dim)}
 .pre{white-space:pre-wrap;word-break:break-word;font-family:Consolas,monospace;font-size:12px;background:var(--panel2);padding:10px;border-radius:8px}
 ::-webkit-scrollbar{width:10px}::-webkit-scrollbar-thumb{background:#3a3a4c;border-radius:8px}
+
+.blur{filter:blur(22px);transform:scale(1.1)}
+.thumb{overflow:hidden}

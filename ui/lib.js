@@ -24,7 +24,7 @@ export function toast(msg, err) {
 }
 export const fileToDataUrl = (file) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
 export const urlToDataUrl = async (url) => { const b = await (await fetch(url)).blob(); return fileToDataUrl(b); };
-export const imgUrl = (rec) => `/api/image/${rec.file}`;
+export const imgUrl = (rec) => (rec.collection === 'mature' ? `/api/mature-image/${rec.file}` : `/api/image/${rec.file}`);
 export const fmtMB = (n) => (n >= 1024 ? (n / 1024).toFixed(1) + ' GB' : n + ' MB');
 export function pickImage(cb) {
   const i = h('input', { type: 'file', accept: 'image/*', onchange: async () => { if (i.files[0]) cb(await fileToDataUrl(i.files[0]), i.files[0]); } });
