@@ -13,7 +13,10 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - name: Unit tests
-        run: node --test tests/unit.test.mjs tests/safeguards.test.mjs
+        run: node --test tests/unit.test.mjs tests/safeguards.test.mjs tests/models.test.mjs
+      - name: Detection against real published model headers (network)
+        shell: bash
+        run: node tests/detect-remote.mjs
       - name: Fetch engine (CPU build)
         run: node scripts/fetch-engine.mjs
       - name: End-to-end test on Windows with a real model

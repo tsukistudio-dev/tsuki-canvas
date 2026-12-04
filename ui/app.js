@@ -9,6 +9,7 @@ export async function refresh(what = ['models', 'characters', 'presets']) {
   const jobs = [];
   if (what.includes('models')) jobs.push(api('GET', '/models').then((m) => (S.models = m)));
   if (what.includes('characters')) jobs.push(api('GET', '/characters').then((c) => (S.characters = c)));
+  if (what.includes('models')) jobs.push(api('GET', '/workflows').then((w) => (S.workflows = w)).catch(() => {}));
   if (what.includes('presets')) jobs.push(api('GET', '/presets').then((c) => (S.presets = c)));
   await Promise.all(jobs);
 }
@@ -129,6 +130,7 @@ function renderCreate(root, extra) {
         loraBlock(st, draw),
         h('h3', {}, 'ControlNet'),
         controlBlock(st, draw),
+        S.settings.backend === 'comfyui' && S.workflows?.length ? field('ComfyUI workflow (optional)', Object.assign(h('select', { onchange: (e) => { st.workflow = e.target.value; } }, h('option', { value: '' }, 'App default graph'), S.workflows.map((w) => h('option', { value: w.id }, w.id))), { value: st.workflow || '' })) : null,
         h('h3', {}, 'Content rating'),
         ratingBlock(st, draw),
         h('h3', {}, 'Character'),
@@ -252,6 +254,24 @@ function renderCharacters(root) {
 }
 
 // ---------- Models ----------
+const KINDS_ALL = ['checkpoints', 'loras', 'controlnet', 'ipadapter', 'vae', 'encoders', 'upscalers', 'embeddings'];
+function inspectView(i) {
+  if (!i) return h('div', { class: 'hint' }, 'Not inspected');
+  const row = (k, v) => (v == null || v === '' ? null : h('div', { style: 'display:flex;gap:8px' }, h('span', { style: 'color:var(--dim);min-width:110px' }, k), h('span', {}, v)));
+  const caps = Object.entries(i.capabilities || {}).map(([k, c]) => `${k}: ${c.status}${c.note ? ' (' + c.note + ')' : ''}`);
+  const hw = i.hardware;
+  return h('div', { style: 'font-size:12px;line-height:1.5' },
+    row('Detected', `${i.kind}${i.label ? ' · ' + i.label : ''}${i.family && !i.label ? ' · ' + i.family : ''} (${i.confidence} confidence, rule ${i.rule || 'none'})`),
+    row('Lineage', i.lineage ? `${i.lineage.tags.join(', ')} (${i.lineage.evidence})` : null),
+    row('Format', `${i.format}${i.gguf ? ' · ' + i.gguf.quantization : ' · ' + i.dtype}${i.params ? ' · ' + (i.params / 1e9).toFixed(2) + 'B params' : ''}`),
+    row('Details', Object.entries(i.details || {}).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join('/') : v}`).join(' | ')),
+    row('Needs', (i.dependencies || []).map((d) => `${d.need}${d.required ? '' : ' (optional)'}`).join('; ')),
+    row('Suggested', i.recommended ? `steps ${i.recommended.steps.join('-')}, CFG ${i.recommended.cfg.join('-')}, ${i.recommended.size}px, ${i.recommended.sampler}${i.recommended.clipSkip ? ', CLIP skip ' + i.recommended.clipSkip : ''}` : null),
+    i.recommended?.notes?.length ? h('div', { class: 'hint', style: 'margin:2px 0 2px 118px' }, i.recommended.notes.join(' ')) : null,
+    row('This computer', hw ? `${hw.verdict}: ${hw.where} (est. ${hw.estimateVramGB} GB VRAM / ${hw.estimateRamGB} GB RAM)` : null),
+    row('License', i.license || 'not stated in the file. Check the model page.'),
+    row('Active backend', caps.join(' | ')));
+}
 function modelInfoCell(kind, m, redraw) {
   const i = m.info || {};
   const md = Object.entries(i.metadata || {}).map(([k, v]) => `${k.replace(/^(modelspec|ss)[._]/, '')}: ${v}`).join(' | ');
@@ -260,6 +280,8 @@ function modelInfoCell(kind, m, redraw) {
     h('div', {}, i.license ? `License: ${i.license}` : 'License: not known (check the model page)'),
     md ? h('div', { class: 'hint', style: 'margin:2px 0' }, md) : null,
     h('div', { class: 'hint', style: 'margin:2px 0' }, cs.status === 'unknown' ? 'Content categories: not verified by this app' : `Content categories (declared by you): ${cs.tags.join(', ')}`),
+    m.info?.inspect ? h('details', {}, h('summary', { style: 'cursor:pointer;color:var(--dim)' }, 'Detected details'), inspectView(m.info.inspect)) : null,
+    m.info?.source2?.from ? h('div', { class: 'hint', style: 'margin:2px 0' }, `Source: ${m.info.source2.from}${m.info.source2.modelName ? ' · ' + m.info.source2.modelName : ''}${m.info.source2.repo ? ' · ' + m.info.source2.repo : ''}`) : null,
     h('button', { class: 'b sm', onclick: async () => { const t = prompt('Content categories this model supports, comma separated (your own note, the app does not verify it). Empty clears it.', cs.tags.join(', ')); if (t === null) return; await api('POST', '/models/note', { name: m.name, tags: t.split(',').map((x) => x.trim()).filter(Boolean) }); await refresh(['models']); redraw(); } }, 'Edit note'));
 }
 function renderModels(root) {
@@ -267,12 +289,12 @@ function renderModels(root) {
   root.append(page);
   const sub = (k) => { if (S.view === 'models' && (k === 'models' || k === 'task')) draw(); };
   S.listeners.add(sub); root._cleanup = () => S.listeners.delete(sub);
-  let hfResults = [], hfFiles = [], hfRepo = '', hfKind = 'checkpoints';
+  let hfResults = [], hfFiles = [], hfRepo = '', hfKind = 'auto', inspected = null, civ = [], wfs = [];
   function draw() {
     page.innerHTML = '';
     const tasks = [...S.tasks.values()].filter((t) => t.status === 'running').map((t) => h('div', { class: 'card', style: 'margin-bottom:8px' }, t.title, h('div', { class: 'progress', style: 'margin-top:6px' }, h('div', { style: `width:${t.total ? Math.round((t.done / t.total) * 100) : 5}%` })), h('div', { class: 'hint' }, t.total ? `${fmtMB(Math.round(t.done / 1048576))} / ${fmtMB(Math.round(t.total / 1048576))}` : 'Starting...')));
     page.append(h('h2', {}, 'Models'), h('p', { class: 'sub' }, `Stored in ${S.status?.modelsDir || ''}. Models come from your disk or Hugging Face. Check each model's license before use.`), ...tasks);
-    const kinds = ['checkpoints', 'loras', 'controlnet', 'vae', 'encoders', 'upscalers', 'embeddings'];
+    const kinds = ['checkpoints', 'loras', 'controlnet', 'ipadapter', 'vae', 'encoders', 'upscalers', 'embeddings'];
     for (const k of kinds) {
       const list = S.models[k] || [];
       page.append(h('h3', {}, `${k} (${list.length})`));
@@ -280,15 +302,31 @@ function renderModels(root) {
     }
     page.append(h('h3', {}, 'Import'), h('div', { class: 'card' },
       h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Local file path'), h('input', { id: 'imp-path', placeholder: 'C:\\Models\\my-model.safetensors' })), h('div', { class: 'fix', style: 'width:150px' }, h('label', {}, 'Type'), kindSel('imp-kind')), h('div', { class: 'fix', style: 'width:120px' }, h('label', {}, 'Mode'), h('select', { id: 'imp-mode' }, h('option', { value: 'copy' }, 'Copy'), h('option', { value: 'link' }, 'Link (no copy)'))),
-        h('button', { class: 'b fix', onclick: async () => { try { await api('POST', '/models/import', { path: $('#imp-path').value.trim(), kind: $('#imp-kind').value, mode: $('#imp-mode').value }); await refresh(['models']); draw(); toast('Imported'); } catch (e) { toast(e.message, true); } } }, 'Import'),
-        window.tsuki ? h('button', { class: 'b fix', onclick: async () => { const p = await window.tsuki.pickFile({ filters: [{ name: 'Models', extensions: ['safetensors', 'gguf', 'ckpt', 'pt', 'pth'] }] }); if (p) $('#imp-path').value = p; } }, 'Browse') : null)));
+        h('button', { class: 'b fix', onclick: async () => { try { const r = await api('POST', '/models/import', { path: $('#imp-path').value.trim(), kind: $('#imp-kind').value, mode: $('#imp-mode').value }); await refresh(['models']); draw(); toast(`Imported as ${r.kind}${r.family ? ' (' + r.family + ')' : ''}${r.warning ? '. ' + r.warning : ''}`); } catch (e) { toast(e.message, true); } } }, 'Import'),
+        window.tsuki ? h('button', { class: 'b fix', onclick: async () => { const p = await window.tsuki.pickFile({ filters: [{ name: 'Models', extensions: ['safetensors', 'gguf', 'sft'] }] }); if (p) $('#imp-path').value = p; } }, 'Browse') : null)));
     page.append(h('h3', {}, 'Hugging Face'), h('div', { class: 'card' },
       h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Search, or paste a repo / file URL'), h('input', { id: 'hf-q', placeholder: 'e.g. sdxl gguf, flux gguf, user/repo', onkeydown: (e) => e.key === 'Enter' && hfGo() })), h('div', { class: 'fix', style: 'width:150px' }, h('label', {}, 'Save as'), kindSel('hf-kind', hfKind)), h('button', { class: 'b fix', onclick: hfGo }, 'Search')),
       hfResults.length ? h('table', { style: 'margin-top:10px' }, hfResults.map((r) => h('tr', {}, h('td', {}, r.id, r.gated ? h('span', { class: 'tag' }, ' gated') : ''), h('td', {}, `${r.downloads} dl`), h('td', {}, h('button', { class: 'b sm', onclick: () => listFiles(r.id) }, 'Files'))))) : null,
-      hfFiles.length ? h('div', {}, h('h3', {}, hfRepo), h('table', {}, hfFiles.map((f) => h('tr', {}, h('td', {}, f.path), h('td', {}, fmtMB(f.sizeMB)), h('td', {}, h('button', { class: 'b sm', onclick: async () => { try { await api('POST', '/models/hf', { repo: hfRepo, file: f.path, kind: $('#hf-kind').value }); toast('Download started'); } catch (e) { toast(e.message, true); } } }, 'Download')))))) : null));
+      hfFiles.length ? h('div', {}, h('h3', {}, hfRepo), h('table', {}, hfFiles.map((f) => h('tr', {}, h('td', {}, f.path), h('td', {}, fmtMB(f.sizeMB)), h('td', {}, h('button', { class: 'b sm', onclick: async () => { try { inspected = { name: f.path, ...(await api('POST', '/models/inspect', { repo: hfRepo, file: f.path, sizeMB: f.sizeMB })) }; draw(); } catch (e) { toast(e.message, true); } } }, 'Inspect'), ' ', h('button', { class: 'b sm', onclick: async () => { try { await api('POST', '/models/hf', { repo: hfRepo, file: f.path, kind: $('#hf-kind').value }); toast('Download started'); } catch (e) { toast(e.message, true); } } }, 'Download')))))) : null));
+    if (inspected) page.append(h('div', { class: 'card', style: 'margin-top:10px' }, h('b', {}, `Inspected without downloading: ${inspected.name}`), h('div', { class: 'hint' }, 'Only the file header was read.'), inspectView(inspected), h('button', { class: 'b sm', onclick: () => { inspected = null; draw(); } }, 'Close')));
+    page.append(h('h3', {}, 'Civitai'), h('div', { class: 'card' },
+      h('div', { class: 'hint' }, 'Uses Civitai\'s public API. Previews are never shown. Many files need a free Civitai API key (Settings). Only .safetensors and .gguf are imported. The file type is checked after download and its SHA-256 is verified against Civitai\'s hash.'),
+      h('div', { class: 'row' }, h('div', {}, h('input', { id: 'cv-q', placeholder: 'Search Civitai, e.g. illustrious, flux lora', onkeydown: (e) => e.key === 'Enter' && cvGo() })),
+        h('div', { class: 'fix', style: 'width:150px' }, Object.assign(h('select', { id: 'cv-type' }, h('option', { value: '' }, 'any type'), ['Checkpoint', 'LORA', 'LoCon', 'TextualInversion', 'VAE', 'Controlnet', 'Upscaler'].map((t) => h('option', {}, t))), { value: '' })),
+        S.settings.adult.confirmed && S.settings.adult.visibility !== 'hidden' ? h('label', { class: 'fix', style: 'display:flex;gap:6px;align-items:center;color:var(--text);margin:0' }, h('input', { type: 'checkbox', id: 'cv-nsfw' }), 'include mature listings') : null,
+        h('button', { class: 'b fix', onclick: cvGo }, 'Search')),
+      civ.map((m) => h('div', { style: 'border-top:1px solid var(--line,#2a2a3a);padding:8px 0' }, h('b', {}, m.name), ' ', h('span', { class: 'tag' }, m.type), m.nsfw ? h('span', { class: 'tag' }, 'mature') : null, h('div', { class: 'hint' }, `by ${m.creator || '?'} · ${m.stats.downloads ?? 0} downloads · ${m.url}`),
+        m.versions.slice(0, 3).map((v) => h('div', { style: 'margin:4px 0 0 10px;font-size:13px' }, `${v.name} · base: ${v.baseModel || '?'}`, v.trainedWords.length ? ` · trigger: ${v.trainedWords.slice(0, 3).join(', ')}` : '', v.files.map((f) => h('div', {}, `${f.name} (${fmtMB(f.sizeMB)}, ${f.format || '?'}${f.fp ? ' ' + f.fp : ''}) `, h('button', { class: 'b sm', disabled: !m.kind || v.earlyAccess, title: !m.kind ? 'This type is not supported by the app' : '', onclick: async () => { try { await api('POST', '/civitai/download', { modelId: m.id, versionId: v.id, fileId: f.id }); toast('Download started'); } catch (e) { toast(e.message, true); } } }, 'Download')))))))));
+    page.append(h('h3', {}, 'ComfyUI workflows'), h('div', { class: 'card' },
+      h('div', { class: 'hint' }, 'Import a workflow saved with "Save (API Format)". It runs on the ComfyUI backend. The app swaps in your prompt, negative prompt and seed and leaves the graph as you built it. Safeguards also read the workflow\'s own prompt text.'),
+      h('div', { class: 'row' }, h('input', { id: 'wf-name', placeholder: 'Name' }), window.tsuki ? null : null, h('input', { id: 'wf-file', type: 'file', accept: '.json', style: 'max-width:240px' }), h('button', { class: 'b fix', onclick: async () => { try { const file = $('#wf-file').files[0]; if (!file) throw new Error('Choose a .json file'); const r = await api('POST', '/workflows', { name: $('#wf-name').value || file.name.replace(/\.json$/, ''), json: await file.text() }); toast(`Imported ${r.id}: ${r.analysis.nodeCount} nodes, ${r.analysis.models.length} models${r.analysis.problems.length ? '. ' + r.analysis.problems.join(' ') : ''}`); wfs = await api('GET', '/workflows'); draw(); } catch (e) { toast(e.message, true); } } }, 'Import')),
+      wfs.map((w) => h('div', { class: 'row', style: 'margin-top:6px' }, h('span', {}, `${w.id} · ${w.nodeCount ?? '?'} nodes · ${w.canRun ? 'runnable' : 'cannot set seed/prompt'}`), h('button', { class: 'b sm', onclick: async () => { try { const r = await api('POST', '/workflows/check', { id: w.id }); toast(r.ok ? 'Server has every node and model this workflow uses' : `Missing on server: ${[...r.missingNodes, ...r.missingModels.map((m) => m.name)].join(', ')}`, !r.ok); } catch (e) { toast(e.message, true); } } }, 'Check on ComfyUI server'), h('button', { class: 'b sm danger', onclick: async () => { await api('DELETE', `/workflows?id=${w.id}`); wfs = await api('GET', '/workflows'); draw(); } }, 'Delete')))));
     page.append(h('h3', {}, 'Recommended downloads'), h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fill,minmax(300px,1fr))' }, (S.catalog || []).map((c) => h('div', { class: 'card' }, h('b', {}, c.title), h('div', { class: 'hint' }, `${c.kind} · ${fmtMB(c.sizeMB)} · ${c.license}`), h('div', { style: 'margin:6px 0;font-size:13px' }, c.note), h('button', { class: 'b sm', onclick: async () => { try { await api('POST', '/models/catalog', { id: c.id }); toast('Download started'); } catch (e) { toast(e.message, true); } } }, 'Download')))));
   }
-  const kindSel = (id, v) => Object.assign(h('select', { id }, ['checkpoints', 'loras', 'controlnet', 'vae', 'encoders', 'upscalers', 'embeddings'].map((k) => h('option', {}, k))), { value: v || 'checkpoints' });
+  const kindSel = (id, v) => Object.assign(h('select', { id }, ['auto', ...KINDS_ALL].map((k) => h('option', { value: k }, k === 'auto' ? 'auto-detect' : k))), { value: v || 'auto' });
+  let hfKindDefault = 'auto';
+  async function cvGo() { try { const q = new URLSearchParams({ q: $('#cv-q').value, type: $('#cv-type').value, nsfw: $('#cv-nsfw')?.checked ? '1' : '0' }); civ = await api('GET', `/civitai/search?${q}`); draw(); if (!civ.length) toast('No results'); } catch (e) { toast(e.message, true); } }
+  api('GET', '/workflows').then((w) => { wfs = w; if (w.length) draw(); }).catch(() => {});
   async function hfGo() {
     const q = $('#hf-q').value.trim(); hfKind = $('#hf-kind').value;
     try {
@@ -326,8 +364,9 @@ function renderSettings(root) {
     h('h3', {}, 'Memory'), h('div', { class: 'card', style: 'max-width:640px' }, f('Low-VRAM mode', Object.assign(h('select', { onchange: (e) => save({ lowVram: e.target.value }) }, [['auto', 'Auto (from detected hardware)'], ['on', 'Always on (offload to RAM, tile VAE, text encoder on CPU)'], ['off', 'Off']].map(([v, t]) => h('option', { value: v }, t))), { value: s.lowVram }))),
     h('h3', {}, 'Storage and tokens'), h('div', { class: 'card', style: 'max-width:640px' },
       f('Models folder (empty = default)', Object.assign(h('input', { id: 'm-dir' }), { value: s.modelsDir })),
+      f('Civitai API key (free, needed for many downloads)', Object.assign(h('input', { id: 'cv-tok', type: 'password' }), { value: s.civitaiToken })),
       f('Hugging Face token (only needed for gated models)', Object.assign(h('input', { id: 'hf-tok', type: 'password' }), { value: s.hfToken })),
-      h('div', { style: 'margin-top:10px' }, h('button', { class: 'b', onclick: () => save({ modelsDir: $('#m-dir').value, hfToken: $('#hf-tok').value }).then(() => refresh(['models'])) }, 'Save'))));
+      h('div', { style: 'margin-top:10px' }, h('button', { class: 'b', onclick: () => save({ modelsDir: $('#m-dir').value, hfToken: $('#hf-tok').value, civitaiToken: $('#cv-tok').value }).then(() => refresh(['models'])) }, 'Save'))));
 }
 
 async function renderMatureSettings(box) {

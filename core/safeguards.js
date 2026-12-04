@@ -34,10 +34,10 @@ export function checkRequest(req, character, settings) {
   if (!(Number(character.age) >= 18)) throw new Error('Blocked: this character profile does not state an adult age (18 or older).');
   if (character.fictional !== true) throw new Error('Blocked: the character profile must be marked as an original fictional character.');
   if (character.basedOnRealPerson) throw new Error('Blocked: profiles based on a real person cannot be used for this content.');
-  const text = [req.prompt, req.negative, character.prompt, character.name, character.notes].join(' \n ');
+  const text = [req.prompt, req.negative, req.extraText, character.prompt, character.name, character.notes].join(' \n ');
   if (textHasMinorIndicator(text)) throw new Error('Blocked: the prompt or profile contains wording that suggests a minor. This safeguard cannot be disabled.');
   if (textHasRealPersonIndicator(text)) throw new Error('Blocked: the prompt suggests a real, identifiable person. This safeguard cannot be disabled.');
-  const hasPhoto = !!(req.init || req.controlnet?.image || (req.refs && req.refs.length) || character.referenceImage && character.useReference);
+  const hasPhoto = !!(req.hasWorkflowImage || req.init || req.controlnet?.image || (req.refs && req.refs.length) || character.referenceImage && character.useReference);
   if (hasPhoto && req.attestOriginal !== true) throw new Error('Input images with this content need your confirmation that they are original fictional or synthetic images, not photos of a real person.');
 }
 

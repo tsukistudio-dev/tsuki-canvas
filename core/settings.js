@@ -9,6 +9,7 @@ export const DEFAULTS = {
   a1111: { url: 'http://127.0.0.1:7860', authHeader: '' },
   openai: { baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-image-1' },
   hfToken: '',
+  civitaiToken: '',
   adult: { confirmed: false, confirmedAt: 0, visibility: 'blurred', blurThumbnails: true, allowRemote: false }, // visibility: hidden | blurred | visible
   lowVram: 'auto', // auto | on | off
   defaults: { width: 512, height: 512, steps: 20, cfg: 7, sampler: 'euler_a', seed: -1 },
@@ -40,6 +41,7 @@ export function publicSettings(s) {
   const c = structuredClone(s);
   if (c.openai.apiKey) c.openai.apiKey = '********';
   if (c.hfToken) c.hfToken = '********';
+  if (c.civitaiToken) c.civitaiToken = '********';
   for (const k of ['comfyui', 'a1111']) if (c[k].authHeader) c[k].authHeader = '********';
   return c;
 }

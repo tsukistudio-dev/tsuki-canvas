@@ -5,6 +5,10 @@ import { detectHardware } from './hardware.js';
 import { saveImage, newId } from './history.js';
 import { checkRequest, isRestricted, backendCapability, RATINGS } from './safeguards.js';
 import { saveMature, requireWritable } from './private.js';
+import { loadWorkflow, analyzeWorkflow, workflowText } from './workflows.js';
+import { compatible } from './inspect.js';
+import { inspectWithRules } from './importer.js';
+import { resolveModel } from './models.js';
 import * as sdcpp from './providers/sdcpp.js';
 import * as comfyui from './providers/comfyui.js';
 import * as a1111 from './providers/a1111.js';
@@ -58,6 +62,19 @@ export function normalize(input, settings, character) {
   return out;
 }
 
+// Refuse a certain base-model mismatch (for example an SDXL LoRA on an SD 1.5 checkpoint) before the engine wastes minutes on garbage.
+function checkLocalCompat(settings, req) {
+  if (!req.model) return;
+  let ck;
+  try { ck = inspectWithRules(resolveModel(settings, 'checkpoints', req.model)); } catch { return; }
+  const pairs = [...(req.loras || []).map((l) => ['loras', l.name]), ...(req.controlnet?.model ? [['controlnet', req.controlnet.model]] : [])];
+  for (const [kind, name] of pairs) {
+    let aux; try { aux = inspectWithRules(resolveModel(settings, kind, name)); } catch { continue; }
+    const c = compatible(aux, ck);
+    if (!c.ok && c.certain) throw new Error(`Incompatible model: "${name}" (${kind}). ${c.reason} Pick a matching one, or send ignoreCompat to override.`);
+  }
+}
+
 export class Engine extends EventEmitter {
   constructor(stores) {
     super();
@@ -74,8 +91,17 @@ export class Engine extends EventEmitter {
     if (!providers[backend]) throw new Error(`Unknown backend ${backend}`);
     // Safeguards run on the raw request AND the merged request, before anything is queued.
     const rating = RATINGS.includes(input.rating) ? input.rating : 'sfw';
-    checkRequest({ ...input, rating }, character, settings);
+    // A ComfyUI workflow can carry its own prompt text and images: the safeguards must see those too.
+    const wfExtra = {};
+    if (input.workflow) {
+      if (backend !== 'comfyui') throw new Error('Workflows run on the ComfyUI backend only.');
+      const wf = loadWorkflow(input.workflow);
+      wfExtra.extraText = workflowText(wf); wfExtra.hasWorkflowImage = analyzeWorkflow(wf).loadImageNodes.length > 0;
+    }
+    checkRequest({ ...input, ...wfExtra, rating }, character, settings);
     const req = normalize({ ...input, rating }, settings, character);
+    Object.assign(req, wfExtra);
+    if (backend === 'sdcpp' && input.ignoreCompat !== true && req.mode !== 'upscale') checkLocalCompat(settings, req);
     req.rating = rating; req.attestOriginal = input.attestOriginal === true;
     checkRequest(req, character, settings);
     if (isRestricted(rating)) {

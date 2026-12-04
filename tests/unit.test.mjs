@@ -33,10 +33,10 @@ test('hardware plans', () => {
 });
 
 test('family detection reads safetensors headers', () => {
-  const mk = (keys) => { const hd = Buffer.from(JSON.stringify(Object.fromEntries(keys.map((k) => [k, { dtype: 'F16', shape: [1], data_offsets: [0, 2] }])))); const l = Buffer.alloc(8); l.writeBigUInt64LE(BigInt(hd.length)); const f = path.join(process.env.TSUKI_HOME, `${Math.random()}.safetensors`); fs.writeFileSync(f, Buffer.concat([l, hd, Buffer.alloc(2)])); return f; };
-  assert.equal(detectFamily(mk(['model.diffusion_model.input_blocks.0.0.weight']), 1), 'sd1');
-  assert.equal(detectFamily(mk(['model.diffusion_model.label_emb.0.0.weight', 'conditioner.embedders.1.model.x']), 1), 'sdxl');
-  assert.equal(detectFamily(mk(['double_blocks.0.img_attn.qkv.weight']), 1), 'flux');
+  const mk = (keys) => { const hd = Buffer.from(JSON.stringify(Object.fromEntries(keys.map((k) => (Array.isArray(k) ? [k[0], { dtype: 'F16', shape: k[1], data_offsets: [0, 2] }] : [k, { dtype: 'F16', shape: [1], data_offsets: [0, 2] }]))))); const l = Buffer.alloc(8); l.writeBigUInt64LE(BigInt(hd.length)); const f = path.join(process.env.TSUKI_HOME, `${Math.random()}.safetensors`); fs.writeFileSync(f, Buffer.concat([l, hd, Buffer.alloc(2)])); return f; };
+  assert.equal(detectFamily(mk(['model.diffusion_model.input_blocks.0.0.weight', ['model.diffusion_model.input_blocks.1.1.transformer_blocks.0.attn2.to_k.weight', [320, 768]]]), 1), 'sd1');
+  assert.equal(detectFamily(mk(['model.diffusion_model.input_blocks.0.0.weight', ['model.diffusion_model.input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight', [640, 2048]], 'conditioner.embedders.1.model.x']), 1), 'sdxl');
+  assert.equal(detectFamily(mk(['double_blocks.0.img_attn.qkv.weight', 'single_blocks.0.linear1.weight']), 1), 'flux');
 });
 
 test('request normalisation and validation', () => {

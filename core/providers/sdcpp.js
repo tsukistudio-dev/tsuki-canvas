@@ -64,7 +64,7 @@ export function buildArgs(req, settings, hw, paths) {
   return a;
 }
 
-function runProcess(bin, args, { onProgress, signal }) {
+function runProcess(bin, args, { onProgress, signal, logFile }) {
   return new Promise((resolve, reject) => {
     const cwd = path.dirname(bin);
     const env = { ...process.env };
@@ -73,6 +73,7 @@ function runProcess(bin, args, { onProgress, signal }) {
     let log = '';
     const feed = (d) => {
       const s = d.toString();
+      if (logFile) { try { fs.appendFileSync(logFile, s); } catch { /* logging must never break generation */ } }
       log = (log + s).slice(-6000);
       // sd.cpp prints "|==>   | 3/20 - 1.52s/it" style progress
       const m = [...s.matchAll(/(\d+)\/(\d+)\s*-\s*([\d.]+)\s*(s\/it|it\/s)/g)].pop();
@@ -130,7 +131,10 @@ export async function generate(req, ctx) {
       const out = path.join(dirs.tmp, `${newId()}.png`); temps.push(out);
       fs.mkdirSync(dirs.tmp, { recursive: true });
       const args = buildArgs(req, settings, hw, { ...base, seed, out });
-      await runProcess(bin, args, { signal, onProgress: (f, msg) => progress((i + f) / n, `Image ${i + 1}/${n}: ${msg}`) });
+      const logFile = path.join(dirs.data, 'logs', `sdcpp-${Date.now()}-${path.basename(base.model || 'upscale').replace(/[^\w.-]/g, '_')}.log`);
+      fs.mkdirSync(path.dirname(logFile), { recursive: true });
+      fs.writeFileSync(logFile, `# ${bin}\n# args: ${args.map((x) => (x.length > 120 ? x.slice(0, 120) + '...' : x)).join(' ')}\n`);
+      await runProcess(bin, args, { signal, logFile, onProgress: (f, msg) => progress((i + f) / n, `Image ${i + 1}/${n}: ${msg}`) });
       if (!fs.existsSync(out)) throw new Error('sd-cli finished but wrote no image');
       results.push({ buffer: fs.readFileSync(out), seed, ext: 'png' });
       progress((i + 1) / n, `Image ${i + 1}/${n} done`);

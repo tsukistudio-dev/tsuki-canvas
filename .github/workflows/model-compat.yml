@@ -1,0 +1,33 @@
+name: Model compatibility load tests
+# Real downloads, real sd.cpp engine, real generation, one job per architecture. Run by hand: Actions > this workflow > Run.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: windows-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [sd15, sdxl-turbo-gguf, flux-schnell-gguf, illustrious, noobai, pony]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node scripts/fetch-engine.mjs
+      - name: Load test ${{ matrix.case }}
+        shell: bash
+        env:
+          TSUKI_HOME: ${{ runner.temp }}/tsuki-load
+          TSUKI_SD_BIN: ${{ github.workspace }}/bin/sd-cli.exe
+        run: node tests/loadtest.mjs ${{ matrix.case }} 2>&1 | tee ${{ runner.temp }}/loadtest-${{ matrix.case }}.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loadtest-${{ matrix.case }}
+          path: |
+            ${{ runner.temp }}/loadtest-${{ matrix.case }}.txt
+            ${{ runner.temp }}/tsuki-load/history/*.png
+            ${{ runner.temp }}/tsuki-load/logs/*.log

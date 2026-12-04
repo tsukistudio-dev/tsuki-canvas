@@ -14,6 +14,12 @@ import * as sdcpp from './providers/sdcpp.js';
 import { listRemoteModels } from './providers/comfyui.js';
 import { checkCharacter, backendCapability, RATINGS, RATING_LABELS } from './safeguards.js';
 import * as priv from './private.js';
+import { finalizeImport, inspectWithRules, readMeta } from './importer.js';
+import { readHeaderFromUrl, classify, describe } from './inspect.js';
+import * as civitai from './civitai.js';
+import { saveWorkflow, listWorkflows, deleteWorkflow, loadWorkflow, analyzeWorkflow, checkOnServer } from './workflows.js';
+import { httpJson, authHeaders } from './providers/util.js';
+import os from 'node:os';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.ico': 'image/x-icon' };
@@ -53,7 +59,35 @@ export function createServer({ token = '' } = {}) {
     'GET /api/settings': async () => publicSettings(loadSettings()),
     'PUT /api/settings': async ({ body }) => { const clean = stripMasked(body); if (clean.adult) { delete clean.adult.confirmed; delete clean.adult.confirmedAt; } const s = saveSettings(clean); ensureDirs(s.modelsDir); return publicSettings(s); },
     'POST /api/backend/test': async ({ body }) => { const s = loadSettings(); const b = body.backend || s.backend; return providers[b]?.test ? providers[b].test(s) : { ok: true, message: 'No test available' }; },
-    'GET /api/models': async () => listModels(loadSettings(), readNotes()),
+    'GET /api/models': async () => { const st = loadSettings(); return listModels(st, readNotes(), { backend: st.backend, hw: await hardware() }); },
+    'POST /api/models/inspect': async ({ body }) => {
+      const st = loadSettings(); const ctx = { backend: st.backend, hw: await hardware() };
+      if (body.path) { if (!fs.existsSync(body.path)) throw new Error('File not found'); return describe(inspectWithRules(body.path), ctx); }
+      if (body.repo && body.file) { const ref = parseHfRef(body.repo); const url = `https://huggingface.co/${ref.repo}/resolve/${ref.rev}/${body.file.split('/').map(encodeURIComponent).join('/')}`; const p = await readHeaderFromUrl(url, st.hfToken ? { Authorization: `Bearer ${st.hfToken}` } : {}); const r = classify(p, { filename: path.basename(body.file), hints: [body.repo] }); r.sizeBytes = Number(body.sizeMB || 0) * 1048576; return describe(r, ctx); }
+      throw new Error('Give a local path, or a Hugging Face repo and file');
+    },
+    'GET /api/civitai/search': async ({ url }) => { const st = loadSettings(); const q = url.searchParams; const nsfwOk = st.adult.confirmed && st.adult.visibility !== 'hidden' && q.get('nsfw') === '1'; return civitai.search({ query: q.get('q') || '', type: q.get('type') || '', baseModel: q.get('base') || '', includeNsfw: nsfwOk, token: st.civitaiToken }); },
+    'GET /api/civitai/model': async ({ url }) => civitai.getModel(url.searchParams.get('id'), loadSettings().civitaiToken),
+    'POST /api/civitai/download': async ({ body }) => {
+      const st = loadSettings();
+      const m = await civitai.getModel(body.modelId, st.civitaiToken);
+      if (m.nsfw && !(st.adult.confirmed)) throw new Error('This listing is marked mature on Civitai. Confirm age 18+ in Settings > Mature content first.');
+      const v = m.versions.find((x) => x.id === Number(body.versionId)) || m.versions[0];
+      const f = v?.files.find((x) => x.id === Number(body.fileId)) || v?.files.find((x) => x.primary) || v?.files[0];
+      if (!f) throw new Error('No downloadable file in that version');
+      if (!/safetensor|gguf/i.test(f.format || f.name)) throw new Error('Only .safetensors and .gguf files are imported. This one is ' + (f.format || path.extname(f.name)));
+      const rq = civitai.downloadRequest(f, st.civitaiToken);
+      const tmp = path.join(os.tmpdir(), `tsuki-dl-${newId()}-${path.basename(f.name)}`);
+      return startTask(`Download ${f.name}`, async (onP) => {
+        await download(rq.url, tmp, { headers: rq.headers, onProgress: onP });
+        return finalizeImport(loadSettings(), tmp, { kind: m.kind || 'auto', name: f.name, expectSha256: f.sha256, source: { from: 'civitai', modelId: m.id, versionId: v.id, modelName: m.name, versionName: v.name, baseModel: v.baseModel, trainedWords: v.trainedWords, license: m.license, url: m.url, hints: [v.baseModel, m.name, ...(m.tags || [])] } });
+      });
+    },
+    'GET /api/workflows': async () => listWorkflows(),
+    'POST /api/workflows': async ({ body }) => saveWorkflow(body.name, body.json),
+    'GET /api/workflows/analyze': async ({ url }) => analyzeWorkflow(loadWorkflow(url.searchParams.get('id'))),
+    'POST /api/workflows/check': async ({ body }) => { const st = loadSettings(); return checkOnServer(analyzeWorkflow(loadWorkflow(body.id)), { base: st.comfyui.url.replace(/\/$/, ''), headers: authHeaders(st.comfyui.authHeader), httpJson }); },
+    'DELETE /api/workflows': async ({ url }) => { deleteWorkflow(url.searchParams.get('id')); return { ok: true }; },
     'POST /api/models/note': async ({ body }) => { const n = readNotes(); const name = path.basename(String(body.name || '')); if (!name) throw new Error('name required'); n[name] = { tags: (body.tags || []).map(String).slice(0, 12), text: String(body.text || '').slice(0, 300) }; fs.writeFileSync(files.modelNotes, JSON.stringify(n, null, 2)); return n[name]; },
     'GET /api/adult': async () => { const s = loadSettings(); return { adult: s.adult, ratings: RATINGS.map((r) => ({ id: r, label: RATING_LABELS[r] })), vault: priv.vaultStatus(), backends: Object.fromEntries(['sdcpp', 'comfyui', 'a1111', 'openai'].map((b) => [b, backendCapability(b, s)])), active: s.backend, safeguards: ['Content involving minors is blocked and cannot be enabled.', 'Intimate depictions of real people are blocked and cannot be enabled.', 'Non-SFW ratings need an adult original-character profile (age 18+, marked fictional).', 'These are text and profile checks, not image recognition.'] }; },
     'POST /api/adult/confirm': async ({ body }) => { if (body.confirm18 !== true) throw new Error('Confirm that you are 18 or older.'); return publicSettings(saveSettings({ adult: { confirmed: true, confirmedAt: Date.now() } })).adult; },
@@ -76,7 +110,13 @@ export function createServer({ token = '' } = {}) {
       const ref = parseHfRef(body.repo);
       const file = body.file || ref.file;
       if (!file) throw new Error('Choose a file in the repository');
-      return startTask(`Download ${path.basename(file)}`, (onP) => hfDownload(loadSettings(), { repo: ref.repo, rev: ref.rev, file, kind: body.kind }, onP));
+      const tmpKind = MODEL_KINDS[body.kind] ? body.kind : 'checkpoints';
+      return startTask(`Download ${path.basename(file)}`, async (onP) => {
+        const tmpDir = path.join(os.tmpdir(), `tsuki-hf-${newId()}`); fs.mkdirSync(tmpDir, { recursive: true });
+        const st = loadSettings(); const root = { ...st, modelsDir: tmpDir };
+        const got = await hfDownload(root, { repo: ref.repo, rev: ref.rev, file, kind: tmpKind }, onP);
+        return finalizeImport(st, got, { kind: body.kind || 'auto', name: path.basename(file), source: { from: 'huggingface', repo: ref.repo, file, hints: [ref.repo, file] } });
+      });
     },
     'POST /api/models/url': async ({ body }) => {
       const u = new URL(body.url);
@@ -85,7 +125,11 @@ export function createServer({ token = '' } = {}) {
       const name = path.basename(u.pathname) || 'model.safetensors';
       return startTask(`Download ${name}`, (onP) => download(u.href, path.join(modelsRoot(loadSettings()), MODEL_KINDS[body.kind], name), { onProgress: onP }));
     },
-    'POST /api/models/import': async ({ body }) => ({ path: importLocal(loadSettings(), body.kind, body.path, body.mode) }),
+    'POST /api/models/import': async ({ body }) => {
+      if (!body.path || !fs.existsSync(body.path)) throw new Error('File not found');
+      const r = await finalizeImport(loadSettings(), body.path, { kind: body.kind || 'auto', source: { from: 'local' }, mode: body.mode === 'link' ? 'link' : 'copy' });
+      return { path: r.path, kind: r.kind, name: r.name, warning: r.warning, family: r.info.family, detected: r.info.kind };
+    },
     'DELETE /api/models': async ({ url }) => ({ ok: deleteModel(loadSettings(), url.searchParams.get('kind'), url.searchParams.get('name')) }),
     'POST /api/engine/install': async ({ body }) => {
       const hw = await hardware();

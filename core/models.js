@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { dirs, MODEL_KINDS } from './paths.js';
+import { inspectWithRules, readMeta } from './importer.js';
+import { describe } from './inspect.js';
 
 const EXT = new Set(['.safetensors', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.sft']);
 
@@ -36,40 +38,32 @@ function safetensorsMeta(file) {
     return pick;
   } catch { return {}; } finally { fs.closeSync(fd); }
 }
-export function modelInfo(file, catalog, notes) {
+export function modelInfo(file, catalog, notes, ctx = {}) {
   const base = path.basename(file);
   const cat = catalog.find((c) => (c.saveAs || c.file) === base);
   const note = notes[base] || null;
   return {
     license: cat?.license || null, source: cat ? `huggingface.co/${cat.repo}` : null,
-    metadata: safetensorsMeta(file),
+    metadata: safetensorsMeta(file), source2: readMeta()[base] || null,
+    inspect: (() => { try { return describe(inspectWithRules(file, readMeta()[base]?.hints || []), ctx); } catch { return null; } })(),
     userNote: note, // { tags: [...], text } written by the user, shown as "declared by you"
     contentSupport: note?.tags?.length ? { status: 'declared by you', tags: note.tags } : { status: 'unknown', tags: [] },
   };
 }
 
+const FAMILY_ALIAS = { sd15: 'sd1', sdxl_refiner: 'sdxl' }; // names the UI and providers already use
 export function detectFamily(file, size) {
   const name = path.basename(file).toLowerCase();
+  try {
+    const info = inspectWithRules(file);
+    if (info.family) return FAMILY_ALIAS[info.family] || info.family;
+  } catch { /* fall through to name hints */ }
   let family = 'unknown';
-  if (file.toLowerCase().endsWith('.safetensors') || file.toLowerCase().endsWith('.sft')) {
-    const keys = safetensorsKeys(file);
-    if (keys) {
-      const has = (s) => keys.some((k) => k.includes(s));
-      if (has('double_blocks') || has('single_blocks')) family = 'flux';
-      else if (has('conditioner.embedders.1') || has('label_emb') || has('add_embedding')) family = 'sdxl';
-      else if (has('joint_blocks')) family = 'sd3';
-      else if (has('cond_stage_model.model.ln_final') || has('text_model.encoder.layers.23')) family = 'sd2';
-      else if (has('input_blocks') || has('down_blocks') || has('lora_unet') || has('lora_te')) family = 'sd1';
-      if (has('lora_te2') || has('text_encoder_2')) family = 'sdxl';
-    }
-  }
-  if (family === 'unknown') {
-    if (/flux/.test(name)) family = 'flux';
-    else if (/sdxl|xl[-_]|pony/.test(name)) family = 'sdxl';
-    else if (/sd3/.test(name)) family = 'sd3';
-    else if (/turbo|v1-5|sd15|sd1\.5|bk-sdm|sd_1|stable-diffusion-v1|inpaint/.test(name)) family = 'sd1';
-    else if (size && size > 5e9 && name.endsWith('.gguf')) family = 'sdxl';
-  }
+  if (/flux/.test(name)) family = 'flux';
+  else if (/sdxl|xl[-_]|pony|illustrious|noob/.test(name)) family = 'sdxl';
+  else if (/sd3/.test(name)) family = 'sd3';
+  else if (/turbo|v1-5|sd15|sd1\.5|bk-sdm|sd_1|stable-diffusion-v1|inpaint/.test(name)) family = 'sd1';
+  else if (size && size > 5e9 && name.endsWith('.gguf')) family = 'sdxl';
   return family;
 }
 
@@ -84,7 +78,7 @@ function walk(dir, out = []) {
   return out;
 }
 
-export function listModels(settings, notes = {}) {
+export function listModels(settings, notes = {}, ctx = {}) {
   const root = modelsRoot(settings);
   const out = {};
   for (const [key, folder] of Object.entries(MODEL_KINDS)) {
@@ -95,7 +89,7 @@ export function listModels(settings, notes = {}) {
       const quant = (path.basename(p).match(/(q\d(?:_[kK])?(?:_[a-z0-9])?|f16|fp16|f32|bf16|fp8)/i) || [])[1] || '';
       return {
         name: rel, path: p, sizeMB: Math.round(st.size / 1048576), kind: key,
-        family: ['checkpoints', 'loras', 'controlnet'].includes(key) ? detectFamily(p, st.size) : undefined,
+        family: ['checkpoints', 'loras', 'controlnet', 'ipadapter'].includes(key) ? detectFamily(p, st.size) : undefined,
         quant: quant.toLowerCase(), modified: st.mtimeMs, info: modelInfo(p, CATALOG, notes),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));

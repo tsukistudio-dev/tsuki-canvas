@@ -13,6 +13,7 @@ export const dirs = {
 export const MODEL_KINDS = {
   checkpoints: 'checkpoints', // full checkpoints and GGUF diffusion models
   loras: 'loras',
+  ipadapter: 'ipadapter',
   controlnet: 'controlnet',
   vae: 'vae',
   encoders: 'text_encoders',

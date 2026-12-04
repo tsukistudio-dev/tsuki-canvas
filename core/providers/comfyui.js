@@ -1,5 +1,6 @@
 // Backend: ComfyUI (local or remote, including Colab/Kaggle tunnels). Uses the documented HTTP API:
 // POST /prompt, GET /history/{id}, GET /view, POST /upload/image, GET /object_info.
+import { applyWorkflow, loadWorkflow } from '../workflows.js';
 import { dataUrlToBuffer, authHeaders, httpJson, sleep, randomSeed } from './util.js';
 
 const SAMPLER_MAP = { euler_a: 'euler_ancestral', 'dpm++2m': 'dpmpp_2m', 'dpm++2s_a': 'dpmpp_2s_ancestral', 'dpm++2mv2': 'dpmpp_2m', dpm2: 'dpm_2', ddim_trailing: 'ddim', tcd: 'euler' };
@@ -77,7 +78,7 @@ export async function generate(req, ctx) {
   const n = req.mode === 'upscale' ? 1 : req.batch;
   for (let i = 0; i < n; i++) {
     const seed = req.seed >= 0 ? req.seed + i : randomSeed();
-    const wf = buildWorkflow(req, seed, uploads);
+    const wf = req.workflow ? applyWorkflow(loadWorkflow(req.workflow), req, seed, uploads) : buildWorkflow(req, seed, uploads);
     const q = await httpJson(`${base}/prompt`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ prompt: wf, client_id: 'tsuki-canvas' }), signal });
     const pid = q.prompt_id;
     let entry;
