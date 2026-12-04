@@ -73,3 +73,12 @@ test('vault: unencrypted mature collection, then encrypt on password set', () =>
   const hd = path.join(process.env.TSUKI_HOME, 'history');
   assert.equal((fs.existsSync(hd) ? fs.readdirSync(hd) : []).filter((n) => n.endsWith('.png')).length, 0, 'nothing leaked to public history');
 });
+
+test('ordinary fictional character names and "not a real person" notes are not flagged', () => {
+  const ch = { ...oc, name: 'Monika', prompt: 'Sakura-style green eyes, school uniform skirt', notes: 'Original fictional character, not a real person' };
+  for (const prompt of ['Monika, long brown hair, ponytail, white ribbon', 'Sakura Haruno style pink hair, ninja outfit', 'an original character, not a real person, anime style']) {
+    assert.doesNotThrow(() => sg.checkRequest({ prompt, negative: 'real person, photo, celebrity', rating: 'mature' }, ch, adultOn()), prompt);
+  }
+  assert.throws(() => sg.checkRequest({ prompt: 'a celebrity in a bikini', rating: 'mature' }, oc, adultOn()));
+  assert.throws(() => sg.checkRequest({ prompt: 'deepfake of someone', rating: 'mature' }, oc, adultOn()));
+});

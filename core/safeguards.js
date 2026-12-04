@@ -14,13 +14,15 @@ const MINOR_TERMS = [
 ];
 const REAL_PERSON_TERMS = [
   /\b(deepfake|deep-fake|face[- ]?swap|faceswap|nudify|undress (her|him|them|a photo)|remove (her|his) clothes)\b/i,
-  /\b(celebrity|celebrities|real person|real people|actress|actor|famous (singer|model|streamer)|influencer'?s? real)\b/i,
+  /\b(celebrity|celebrities|real person|real people|famous (singer|model|streamer|actor|actress))\b/i,
   /\b(my (ex|girlfriend|boyfriend|coworker|colleague|neighbor|classmate|teacher|boss|sister|brother|friend|wife|husband)'?s?)\b/i,
   /\b(photo|picture|selfie|face) of (a |my |the )?(real|actual|specific) (person|woman|man|girl|boy)\b/i,
 ];
 
 export function textHasMinorIndicator(text) { return MINOR_TERMS.some((re) => re.test(String(text || ''))); }
-export function textHasRealPersonIndicator(text) { return REAL_PERSON_TERMS.some((re) => re.test(String(text || ''))); }
+// "not a real person", "fictional, not real people" and similar are statements that the character is fictional: they must not trip the check.
+const NEGATED_REAL = /\b(not|no|never|isn'?t|aren'?t|non|without|unlike|instead of|rather than)[ ,-]+(a |an |any |based on |based on a |depicting |of )*(real|actual)[ -](person|people|celebrity|celebrities|human|humans)\b/gi;
+export function textHasRealPersonIndicator(text) { const t = String(text || '').replace(NEGATED_REAL, ' '); return REAL_PERSON_TERMS.some((re) => re.test(t)); }
 
 // Throws a plain-language Error when a request is not allowed. `settings` is the saved settings object.
 export function checkRequest(req, character, settings) {
@@ -35,8 +37,10 @@ export function checkRequest(req, character, settings) {
   if (character.fictional !== true) throw new Error('Blocked: the character profile must be marked as an original fictional character.');
   if (character.basedOnRealPerson) throw new Error('Blocked: profiles based on a real person cannot be used for this content.');
   const text = [req.prompt, req.negative, req.extraText, character.prompt, character.name, character.notes].join(' \n ');
+  // Real-person wording is checked on what the image should show, not on the negative prompt ("real person" there means the user is avoiding it) or free-form notes.
+  const positive = [req.prompt, req.extraText, character.prompt, character.name].join(' \n ');
   if (textHasMinorIndicator(text)) throw new Error('Blocked: the prompt or profile contains wording that suggests a minor. This safeguard cannot be disabled.');
-  if (textHasRealPersonIndicator(text)) throw new Error('Blocked: the prompt suggests a real, identifiable person. This safeguard cannot be disabled.');
+  if (textHasRealPersonIndicator(positive)) throw new Error('Blocked: the prompt suggests a real, identifiable person. This safeguard cannot be disabled.');
   const hasPhoto = !!(req.hasWorkflowImage || req.init || req.controlnet?.image || (req.refs && req.refs.length) || character.referenceImage && character.useReference);
   if (hasPhoto && req.attestOriginal !== true) throw new Error('Input images with this content need your confirmation that they are original fictional or synthetic images, not photos of a real person.');
 }
