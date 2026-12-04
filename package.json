@@ -21,10 +21,41 @@
   "build": {
     "appId": "dev.tsukistudio.canvas",
     "productName": "Tsuki Canvas",
-    "directories": { "output": "dist" },
-    "files": ["core/**", "ui/**", "electron/**", "package.json", "LICENSE"],
-    "extraResources": [{ "from": "bin", "to": "bin", "filter": ["**/*"] }],
-    "win": { "target": ["nsis", "portable"], "icon": "ui/icon.ico", "artifactName": "TsukiCanvas-${version}-${arch}-${target}.${ext}" },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": false, "createDesktopShortcut": true }
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "core/**",
+      "ui/**",
+      "electron/**",
+      "package.json",
+      "LICENSE"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "ui/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "artifactName": "TsukiCanvas-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "TsukiCanvas-Portable-${version}.${ext}"
+    }
   }
 }
