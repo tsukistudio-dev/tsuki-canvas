@@ -35,8 +35,9 @@ async function gen(body, label) {
   // not a blank image: decode and look at pixel spread
   try {
     const idat = []; let o = 8; while (o < buf.length) { const len = buf.readUInt32BE(o); const type = buf.toString('ascii', o + 4, o + 8); if (type === 'IDAT') idat.push(buf.subarray(o + 8, o + 8 + len)); o += 12 + len; }
-    const raw = zlib.inflateSync(Buffer.concat(idat)); const set = new Set(); for (let i = 1; i < raw.length; i += 997) set.add(raw[i] >> 3);
-    ok(`image has real content (not blank): ${label}`, set.size > 12, `${set.size} distinct tone buckets`);
+    const raw = zlib.inflateSync(Buffer.concat(idat)); let n = 0, s = 0, s2 = 0; for (let i = 1; i < raw.length; i += 997) { n++; s += raw[i]; s2 += raw[i] * raw[i]; }
+    const sd = Math.sqrt(s2 / n - (s / n) ** 2);
+    ok(`image is not blank or uniform: ${label}`, sd > 15, `pixel std dev ${sd.toFixed(0)} (check the image by eye too)`);
   } catch (e) { ok(`decode ${label}`, false, e.message); }
   return buf;
 }
@@ -83,7 +84,7 @@ try {
     const ck = await fetchModel(src[0], src[1], 'auto', 'checkpoints');
     ok(`${which} file detected as SDXL architecture`, ck.info.family === 'sdxl', `lineage ${JSON.stringify(ck.info.lineage?.tags)} (from the file name, not tensors)`);
     const tag = which === 'pony' ? 'score_9, score_8_up, ' : '';
-    await gen({ ...base, model: ck.name, prompt: `${tag}a landscape with mountains and a lake, sunrise, detailed`, width: 512, height: 512, steps: 8, cfg: 5, sampler: 'euler_a', clipSkip: 2 }, `${which} SDXL fp16/bf16 safetensors`);
+    await gen({ ...base, model: ck.name, prompt: `${tag}${which === 'pony' ? 'a landscape with mountains and a lake, sunrise, detailed' : 'masterpiece, best quality, scenery, mountain, lake, sunrise, clouds, no humans'}`, negative: which === 'pony' ? '' : 'lowres, worst quality, bad anatomy, text', width: 512, height: 512, steps: which === 'pony' ? 8 : 20, cfg: which === 'pony' ? 5 : 6, sampler: 'euler_a', clipSkip: 2 }, `${which} SDXL fp16/bf16 safetensors`);
   } else throw new Error('unknown case ' + which);
 } catch (e) { ok('case completed without exception', false, e.stack); }
 showLogs();

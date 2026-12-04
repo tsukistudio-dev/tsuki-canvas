@@ -2,6 +2,10 @@ name: Model compatibility load tests
 # Real downloads, real sd.cpp engine, real generation, one job per architecture. Run by hand: Actions > this workflow > Run.
 on:
   workflow_dispatch:
+    inputs:
+      cases:
+        description: 'JSON list of cases'
+        default: '["sd15","sdxl-turbo-gguf","flux-schnell-gguf","illustrious","noobai","pony"]'
 permissions:
   contents: read
 jobs:
@@ -11,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [sd15, sdxl-turbo-gguf, flux-schnell-gguf, illustrious, noobai, pony]
+        case: ${{ fromJSON(inputs.cases || '["sd15","sdxl-turbo-gguf","flux-schnell-gguf","illustrious","noobai","pony"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
