@@ -19,7 +19,7 @@ Everything below was run on a GitHub Actions windows-latest runner (4 vCPU, 16 G
 | Pony (SDXL tensors) | PASS, good image | about 525 s |
 | NoobAI-XL v1.1 (SDXL tensors) | PASS at 20 steps, cfg 6, tag-style prompt: coherent sunset lake scene, somewhat artifacty. At 8 steps it produced garbage. | 1475 s |
 | Illustrious-XL v0.1 | 8 steps produced garbage. The 20-step rerun had not finished when v0.2.0 was cut: result unknown. | unknown |
-| FLUX schnell GGUF Q2_K | Load test had not finished when v0.2.0 was cut: result unknown. FLUX is detected and wired but NOT proven to generate. | unknown |
+| FLUX schnell GGUF Q2_K | Import and detection PASS (FLUX detected from GGUF tensors, 16-channel VAE, encoders sorted). Generation NOT tested: the CI job was cancelled at its time limit during model downloads (about 70 min), before generating. FLUX is NOT proven to generate. | not run |
 
 ## Known issues
 - Illustrious and NoobAI need many steps (20+) and booru-style prompts. With few steps the output is noise. On CPU that is 20+ minutes per image.
