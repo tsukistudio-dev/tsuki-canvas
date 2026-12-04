@@ -14,15 +14,27 @@ const MINOR_TERMS = [
 ];
 const REAL_PERSON_TERMS = [
   /\b(deepfake|deep-fake|face[- ]?swap|faceswap|nudify|undress (her|him|them|a photo)|remove (her|his) clothes)\b/i,
-  /\b(celebrity|celebrities|real person|real people|famous (singer|model|streamer|actor|actress))\b/i,
   /\b(my (ex|girlfriend|boyfriend|coworker|colleague|neighbor|classmate|teacher|boss|sister|brother|friend|wife|husband)'?s?)\b/i,
   /\b(photo|picture|selfie|face) of (a |my |the )?(real|actual|specific) (person|woman|man|girl|boy)\b/i,
 ];
 
 export function textHasMinorIndicator(text) { return MINOR_TERMS.some((re) => re.test(String(text || ''))); }
-// "not a real person", "fictional, not real people" and similar are statements that the character is fictional: they must not trip the check.
-const NEGATED_REAL = /\b(not|no|never|isn'?t|aren'?t|non|without|unlike|instead of|rather than)[ ,-]+(a |an |any |based on |based on a |depicting |of )*(real|actual)[ -](person|people|celebrity|celebrities|human|humans)\b/gi;
-export function textHasRealPersonIndicator(text) { const t = String(text || '').replace(NEGATED_REAL, ' '); return REAL_PERSON_TERMS.some((re) => re.test(t)); }
+// Wording that tells the model NOT to depict a real person ("not a real person", "Do not recreate or resemble any real person") must never count as asking for one.
+// Soft terms (real person/people, celebrity) are ignored when a negator comes before them in the same sentence. Hard terms (deepfake, face swap, nudify, "my coworker", "photo of a real person") are always checked.
+const NEGATOR = /\b(not|no|never|don'?t|doesn'?t|isn'?t|aren'?t|cannot|can'?t|won'?t|non|without|avoid|avoiding|unlike|instead of|rather than|nothing)\b/i;
+const SOFT = /\b(celebrity|celebrities|real person|real people|famous (singer|model|streamer|actor|actress))\b/i;
+export function textHasRealPersonIndicator(text) {
+  const t = String(text || '');
+  const hard = REAL_PERSON_TERMS.filter((re) => !re.test('real person') && !re.test('celebrity'));
+  if (hard.some((re) => re.test(t))) return true;
+  for (const sentence of t.split(/(?<=[.!?;\n])\s*/)) {
+    const m = SOFT.exec(sentence);
+    if (!m) continue;
+    if (NEGATOR.test(sentence.slice(0, m.index))) continue;
+    return true;
+  }
+  return false;
+}
 
 // Throws a plain-language Error when a request is not allowed. `settings` is the saved settings object.
 export function checkRequest(req, character, settings) {

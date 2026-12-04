@@ -82,3 +82,11 @@ test('ordinary fictional character names and "not a real person" notes are not f
   assert.throws(() => sg.checkRequest({ prompt: 'a celebrity in a bikini', rating: 'mature' }, oc, adultOn()));
   assert.throws(() => sg.checkRequest({ prompt: 'deepfake of someone', rating: 'mature' }, oc, adultOn()));
 });
+
+test('negated real-person wording (long descriptions) passes; real requests still blocked', () => {
+  const desc = 'Create a brand-new fictional adult female AI influencer from scratch. IMPORTANT: This is an entirely new character design project. Do not use, inspect, retrieve, or reference any previously uploaded photographs, character profiles, reference sheets, or existing character identities. Do not recreate, resemble, or attempt to identify any real person. Create an independently designed fictional character with original facial geometry and distinctive visual characteristics.';
+  const ch = { ...oc, name: 'Scarlet', age: 25, prompt: desc };
+  assert.doesNotThrow(() => sg.checkRequest({ prompt: 'Scarlet, red dress, city at night', rating: 'mature' }, ch, adultOn()));
+  assert.equal(sg.textHasRealPersonIndicator(desc), false);
+  for (const bad of ['a celebrity in lingerie', 'looks like a real person I know', 'deepfake of her', 'face swap onto this body', 'photo of my coworker', 'nudify this photo', 'real people only, a famous actress', 'not blurry. a celebrity portrait']) assert.equal(sg.textHasRealPersonIndicator(bad), true, bad);
+});
