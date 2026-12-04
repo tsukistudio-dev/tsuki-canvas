@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tsuki Canvas</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <nav id="nav">
+    <div class="brand"><img src="icon.png" alt=""><span>Tsuki Canvas</span></div>
+    <button data-view="create" class="active"><i>✦</i>Create</button>
+    <button data-view="edit"><i>✎</i>Edit</button>
+    <button data-view="gallery"><i>▦</i>History</button>
+    <button data-view="characters"><i>☺</i>Characters</button>
+    <button data-view="models"><i>⬡</i>Models</button>
+    <button data-view="cloud"><i>☁</i>Cloud</button>
+    <button data-view="settings"><i>⚙</i>Settings</button>
+    <div class="grow"></div>
+    <div id="queue-pill" class="pill hidden"></div>
+    <div id="engine-pill" class="pill"></div>
+  </nav>
+  <main id="main"></main>
+</div>
+<div id="toasts"></div>
+<div id="lightbox" class="hidden"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

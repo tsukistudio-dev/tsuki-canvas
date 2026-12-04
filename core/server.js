@@ -1,0 +1,147 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ensureDirs, dirs, files, MODEL_KINDS } from './paths.js';
+import { loadSettings, saveSettings, publicSettings, stripMasked } from './settings.js';
+import { listModels, importLocal, deleteModel, CATALOG, modelsRoot } from './models.js';
+import { hfSearch, hfFiles, hfDownload, parseHfRef, download } from './downloader.js';
+import { listHistory, getRecord, updateRecord, deleteRecord, imagePath, newId } from './history.js';
+import { jsonStore } from './store.js';
+import { Engine, providers, hardware } from './engine.js';
+import { installEngine } from './installer.js';
+import * as sdcpp from './providers/sdcpp.js';
+import { listRemoteModels } from './providers/comfyui.js';
+
+const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.ico': 'image/x-icon' };
+
+export function createServer({ token = '' } = {}) {
+  ensureDirs(loadSettings().modelsDir);
+  const stores = { characters: jsonStore(files.characters), presets: jsonStore(files.presets) };
+  const engine = new Engine(stores);
+  const tasks = new Map(); // downloads / installs
+  const clients = new Set();
+  const broadcast = (event, data) => { const m = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const c of clients) c.write(m); };
+  engine.on('job', (j) => broadcast('job', j));
+  const pushTask = (t) => broadcast('task', t);
+
+  function startTask(title, fn) {
+    const t = { id: newId(), title, status: 'running', done: 0, total: 0, error: null };
+    tasks.set(t.id, t);
+    pushTask(t);
+    let last = 0;
+    fn((p) => { t.done = p.done; t.total = p.total; if (Date.now() - last > 400) { last = Date.now(); pushTask(t); } })
+      .then((r) => { t.status = 'done'; t.result = r; pushTask(t); })
+      .catch((e) => { t.status = 'error'; t.error = e.message; pushTask(t); });
+    return t;
+  }
+
+  const json = (res, code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(b); };
+  const readBody = (req) => new Promise((resolve, reject) => {
+    const chunks = []; let n = 0;
+    req.on('data', (c) => { n += c.length; if (n > 96e6) { reject(new Error('Request too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('Invalid JSON')); } });
+  });
+
+  const routes = {
+    'GET /api/status': async () => ({ app: 'Tsuki Canvas', version: JSON.parse(fs.readFileSync(path.join(UI_DIR, '..', 'package.json'), 'utf8')).version, data: dirs.data, modelsDir: modelsRoot(loadSettings()), engine: await sdcpp.test(loadSettings()) }),
+    'GET /api/hardware': async () => hardware(true),
+    'GET /api/settings': async () => publicSettings(loadSettings()),
+    'PUT /api/settings': async ({ body }) => { const s = saveSettings(stripMasked(body)); ensureDirs(s.modelsDir); return publicSettings(s); },
+    'POST /api/backend/test': async ({ body }) => { const s = loadSettings(); const b = body.backend || s.backend; return providers[b]?.test ? providers[b].test(s) : { ok: true, message: 'No test available' }; },
+    'GET /api/models': async () => listModels(loadSettings()),
+    'GET /api/models/remote': async () => listRemoteModels(loadSettings()),
+    'GET /api/catalog': async () => CATALOG,
+    'POST /api/models/catalog': async ({ body }) => {
+      const item = CATALOG.find((c) => c.id === body.id);
+      if (!item) throw new Error('Unknown catalog item');
+      return startTask(`Download ${item.title}`, (onP) => hfDownload(loadSettings(), item, onP));
+    },
+    'GET /api/hf/search': async ({ url }) => hfSearch(url.searchParams.get('q') || '', loadSettings().hfToken, { filter: url.searchParams.get('filter') || '' }),
+    'GET /api/hf/files': async ({ url }) => hfFiles(parseHfRef(url.searchParams.get('repo') || '').repo, loadSettings().hfToken),
+    'POST /api/models/hf': async ({ body }) => {
+      const ref = parseHfRef(body.repo);
+      const file = body.file || ref.file;
+      if (!file) throw new Error('Choose a file in the repository');
+      return startTask(`Download ${path.basename(file)}`, (onP) => hfDownload(loadSettings(), { repo: ref.repo, rev: ref.rev, file, kind: body.kind }, onP));
+    },
+    'POST /api/models/url': async ({ body }) => {
+      const u = new URL(body.url);
+      if (!/^https?:$/.test(u.protocol)) throw new Error('Only http(s) URLs');
+      if (!MODEL_KINDS[body.kind]) throw new Error('Unknown kind');
+      const name = path.basename(u.pathname) || 'model.safetensors';
+      return startTask(`Download ${name}`, (onP) => download(u.href, path.join(modelsRoot(loadSettings()), MODEL_KINDS[body.kind], name), { onProgress: onP }));
+    },
+    'POST /api/models/import': async ({ body }) => ({ path: importLocal(loadSettings(), body.kind, body.path, body.mode) }),
+    'DELETE /api/models': async ({ url }) => ({ ok: deleteModel(loadSettings(), url.searchParams.get('kind'), url.searchParams.get('name')) }),
+    'POST /api/engine/install': async ({ body }) => {
+      const hw = await hardware();
+      return startTask('Install image engine', async (onP) => { const r = await installEngine(body.variant || hw.recommendation.sdcppVariant, onP); saveSettings({ sdcpp: { bin: r.bin } }); return r; });
+    },
+    'POST /api/generate': async ({ body }) => engine.submit(body),
+    'GET /api/jobs': async () => engine.list(),
+    'POST /api/jobs/cancel': async ({ body }) => ({ ok: engine.cancel(body.id) }),
+    'GET /api/tasks': async () => [...tasks.values()],
+    'GET /api/history': async ({ url }) => listHistory({ limit: +(url.searchParams.get('limit') || 200), favorite: url.searchParams.get('favorite') === '1', q: url.searchParams.get('q') || '' }),
+    'PATCH /api/history': async ({ url, body }) => updateRecord(url.searchParams.get('id'), { favorite: !!body.favorite }),
+    'DELETE /api/history': async ({ url }) => { deleteRecord(url.searchParams.get('id')); return { ok: true }; },
+    'GET /api/characters': async () => stores.characters.list(),
+    'POST /api/characters': async ({ body }) => { if (!body.name) throw new Error('Name required'); return stores.characters.upsert(body); },
+    'DELETE /api/characters': async ({ url }) => { stores.characters.remove(url.searchParams.get('id')); return { ok: true }; },
+    'GET /api/presets': async () => stores.presets.list(),
+    'POST /api/presets': async ({ body }) => { if (!body.name) throw new Error('Name required'); return stores.presets.upsert(body); },
+    'DELETE /api/presets': async ({ url }) => { stores.presets.remove(url.searchParams.get('id')); return { ok: true }; },
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      // Block DNS-rebinding and cross-site requests against the local API.
+      const host = (req.headers.host || '').replace(/:\d+$/, '');
+      const remoteMode = !!token;
+      if (!remoteMode && !['localhost', '127.0.0.1', '[::1]'].includes(host)) { res.writeHead(403); return res.end('Forbidden host'); }
+      if (!remoteMode && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) { res.writeHead(403); return res.end('Forbidden origin'); }
+      if (remoteMode && url.pathname.startsWith('/api/') && req.headers.authorization !== `Bearer ${token}` && url.searchParams.get('token') !== token) return json(res, 401, { error: 'Unauthorized' });
+
+      if (url.pathname === '/api/events') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+        res.write('retry: 2000\n\n');
+        clients.add(res);
+        req.on('close', () => clients.delete(res));
+        return;
+      }
+      if (url.pathname.startsWith('/api/image/')) {
+        const p = imagePath(decodeURIComponent(url.pathname.slice('/api/image/'.length)));
+        if (!fs.existsSync(p)) { res.writeHead(404); return res.end(); }
+        res.writeHead(200, { 'Content-Type': MIME[path.extname(p)] || 'image/png', 'Cache-Control': 'max-age=31536000, immutable' });
+        return fs.createReadStream(p).pipe(res);
+      }
+      const handler = routes[`${req.method} ${url.pathname}`];
+      if (url.pathname.startsWith('/api/')) {
+        if (!handler) return json(res, 404, { error: 'No such endpoint' });
+        const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
+        try { return json(res, 200, await handler({ url, body, req })); }
+        catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      // static UI
+      let rel = url.pathname === '/' ? '/index.html' : url.pathname;
+      const file = path.normalize(path.join(UI_DIR, rel));
+      if (!file.startsWith(UI_DIR) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('Not found'); }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+      fs.createReadStream(file).pipe(res);
+    } catch (e) { json(res, 500, { error: e.message }); }
+  });
+  return { server, engine, stores };
+}
+
+export function listen({ port = 0, host = '127.0.0.1', token = '' } = {}) {
+  const s = createServer({ token });
+  return new Promise((resolve) => s.server.listen(port, host, () => resolve({ ...s, port: s.server.address().port })));
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('core/server.js')) {
+  const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
+  const { port } = await listen({ port: +arg('port', 7861), host: arg('host', '127.0.0.1'), token: arg('token', process.env.TSUKI_TOKEN || '') });
+  console.log(`Tsuki Canvas server on http://${arg('host', '127.0.0.1')}:${port}`);
+}

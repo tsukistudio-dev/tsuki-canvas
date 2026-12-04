@@ -1,0 +1,327 @@
+import { $, $$, h, api, toast, fileToDataUrl, imgUrl, fmtMB, pickImage } from './lib.js';
+import { renderEdit } from './edit.js';
+
+export const S = { settings: null, hw: null, models: {}, jobs: new Map(), tasks: new Map(), characters: [], presets: [], view: 'create', draft: null, listeners: new Set() };
+const SAMPLERS = ['euler_a', 'euler', 'heun', 'dpm2', 'dpm++2s_a', 'dpm++2m', 'dpm++2mv2', 'lcm', 'ddim_trailing', 'tcd', 'ipndm'];
+const SIZES = [['512x512', 512, 512], ['512x768', 512, 768], ['768x512', 768, 512], ['768x768', 768, 768], ['1024x1024', 1024, 1024], ['832x1216', 832, 1216], ['1216x832', 1216, 832]];
+
+export async function refresh(what = ['models', 'characters', 'presets']) {
+  const jobs = [];
+  if (what.includes('models')) jobs.push(api('GET', '/models').then((m) => (S.models = m)));
+  if (what.includes('characters')) jobs.push(api('GET', '/characters').then((c) => (S.characters = c)));
+  if (what.includes('presets')) jobs.push(api('GET', '/presets').then((c) => (S.presets = c)));
+  await Promise.all(jobs);
+}
+
+function connectEvents() {
+  const es = new EventSource('/api/events');
+  es.addEventListener('job', (e) => { const j = JSON.parse(e.data); S.jobs.set(j.id, j); S.listeners.forEach((f) => f('job', j)); updatePill(); if (j.status === 'done') S.listeners.forEach((f) => f('done', j)); if (j.status === 'error') toast(j.error, true); });
+  es.addEventListener('task', (e) => { const t = JSON.parse(e.data); S.tasks.set(t.id, t); S.listeners.forEach((f) => f('task', t)); if (t.status === 'done') { refresh(['models']).then(() => S.listeners.forEach((f) => f('models'))); updateEngine(); toast(`${t.title}: done`); } if (t.status === 'error') toast(`${t.title}: ${t.error}`, true); });
+}
+function updatePill() {
+  const active = [...S.jobs.values()].filter((j) => j.status === 'running' || j.status === 'queued');
+  const p = $('#queue-pill');
+  p.classList.toggle('hidden', !active.length);
+  p.textContent = active.length ? `Generating (${active.length})` : '';
+}
+async function updateEngine() {
+  const st = await api('GET', '/status');
+  const p = $('#engine-pill');
+  const s = S.settings.backend;
+  if (s === 'sdcpp') { p.textContent = st.engine.ok ? 'Engine ready' : 'Engine not installed'; p.className = 'pill ' + (st.engine.ok ? 'ok' : 'bad'); }
+  else { p.textContent = 'Backend: ' + s; p.className = 'pill'; }
+}
+
+// ---------- shared widgets ----------
+export function modelSelect(kind, value, { empty = '(none)', onchange } = {}) {
+  const list = S.models[kind] || [];
+  const sel = h('select', { onchange }, h('option', { value: '' }, list.length ? empty : `${empty} - none installed`), list.map((m) => h('option', { value: m.name }, `${m.name}  ·  ${fmtMB(m.sizeMB)}`)));
+  sel.value = value || '';
+  return sel;
+}
+export function progressBlock(job) {
+  return h('div', { class: 'card' }, h('div', { style: 'margin-bottom:8px;font-size:13px' }, job.message || job.status), h('div', { class: 'progress' }, h('div', { style: `width:${Math.round((job.progress || 0) * 100)}%` })),
+    h('div', { style: 'margin-top:8px' }, h('button', { class: 'b sm', onclick: () => api('POST', '/jobs/cancel', { id: job.id }) }, 'Cancel')));
+}
+export function openLightbox(rec, actions = {}) {
+  const lb = $('#lightbox');
+  lb.innerHTML = '';
+  const kv = [['Prompt', rec.prompt], ['Negative', rec.negative], ['Model', rec.model], ['Seed', rec.seed], ['Size', `${rec.width}x${rec.height}`], ['Steps / CFG', `${rec.steps} / ${rec.cfg}`], ['Sampler', rec.sampler], ['Mode', rec.mode], ['Backend', rec.backend], ['Time', rec.durationSec != null ? rec.durationSec + 's' : ''], ['LoRAs', (rec.loras || []).map((l) => `${l.name}:${l.weight}`).join(', ')]].filter((x) => x[1] !== '' && x[1] != null);
+  lb.append(h('img', { src: imgUrl(rec), onclick: (e) => e.stopPropagation() }),
+    h('div', { class: 'info', onclick: (e) => e.stopPropagation() },
+      h('div', { class: 'kv' }, kv.map(([k, v]) => [h('div', {}, k), h('div', {}, String(v))])),
+      h('div', { class: 'row', style: 'margin-top:14px;flex-wrap:wrap' },
+        h('button', { class: 'b sm', onclick: () => { S.draft = { ...rec }; lb.classList.add('hidden'); go('create'); } }, 'Reuse settings'),
+        h('button', { class: 'b sm', onclick: () => { S.draft = { ...rec, seed: rec.seed }; S.draft.keepSeed = true; lb.classList.add('hidden'); go('create'); } }, 'Reuse + seed'),
+        h('button', { class: 'b sm', onclick: () => { lb.classList.add('hidden'); go('edit', { fromUrl: imgUrl(rec), prompt: rec.prompt }); } }, 'Edit'),
+        h('button', { class: 'b sm', onclick: () => { lb.classList.add('hidden'); go('create', { upscale: imgUrl(rec) }); } }, 'Upscale'),
+        h('button', { class: 'b sm', onclick: async () => { if (window.tsuki) { const p = await window.tsuki.saveImage(imgUrl(rec), rec.file); if (p) toast('Saved ' + p); } else { const a = h('a', { href: imgUrl(rec), download: rec.file }); a.click(); } } }, 'Save as'),
+        actions.onDelete && h('button', { class: 'b sm danger', onclick: () => { actions.onDelete(); lb.classList.add('hidden'); } }, 'Delete'))));
+  lb.classList.remove('hidden');
+  lb.onclick = () => lb.classList.add('hidden');
+}
+
+// ---------- Create ----------
+let createState = null;
+function defaultsFrom(rec) {
+  const d = S.settings.defaults;
+  return { mode: 'txt2img', prompt: '', negative: '', model: '', vae: '', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, sampler: d.sampler, seed: -1, batch: 1, strength: 0.7, loras: [], clipSkip: 0, characterId: '', controlnet: { model: '', strength: 0.9, image: '' }, components: {}, upscaleModel: '', init: '', ...rec };
+}
+
+function renderCreate(root, extra) {
+  const hw = S.hw?.recommendation;
+  if (!createState || S.draft) { createState = defaultsFrom(S.draft || createState || {}); if (S.draft && !S.draft.keepSeed) createState.seed = -1; S.draft = null; }
+  const st = createState;
+  if (extra?.upscale) { st.mode = 'upscale'; fetch(extra.upscale).then((r) => r.blob()).then(fileToDataUrl).then((d) => { st.init = d; draw(); }); }
+  const isFlux = () => (S.models.checkpoints.find((m) => m.name === st.model)?.family === 'flux');
+  const side = h('div', { class: 'side' });
+  const stage = h('div', { class: 'stage' });
+  root.append(side, stage);
+  const bind = (key, el, num) => { el.addEventListener('input', () => { st[key] = num ? Number(el.value) : el.value; }); return el; };
+  const field = (lbl, el) => h('div', {}, h('label', {}, lbl), el);
+
+  function draw() {
+    side.innerHTML = '';
+    side.append(
+      h('h2', {}, 'Create'), h('p', { class: 'sub' }, 'Text to image, image to image, upscale.'),
+      h('div', { class: 'seg' }, [['txt2img', 'Text'], ['img2img', 'Image'], ['upscale', 'Upscale']].map(([m, t]) => h('button', { class: st.mode === m ? 'on' : '', onclick: () => { st.mode = m; draw(); } }, t))),
+    );
+    if (st.mode !== 'upscale') {
+      side.append(
+        field('Prompt', bind('prompt', h('textarea', { placeholder: 'Describe the image' }, st.prompt))),
+        field('Negative prompt', bind('negative', h('textarea', { style: 'min-height:54px', placeholder: 'What to avoid (not used by FLUX)' }, st.negative))),
+        field('Model', bind('model', (() => { const s = modelSelect('checkpoints', st.model, { empty: S.settings.backend === 'sdcpp' ? 'Select a model' : '(backend default)', onchange: (e) => { st.model = e.target.value; draw(); } }); return s; })())),
+      );
+      if (S.settings.backend !== 'sdcpp') side.append(h('div', { class: 'hint' }, 'Remote backend: type the checkpoint name exactly as the server lists it.'), bind('model', h('input', { value: st.model, placeholder: 'checkpoint name on the server' })));
+      if (st.mode === 'img2img') side.append(imageField('Input image', st.init, (d) => { st.init = d; draw(); }), field(`Strength ${st.strength}`, bind('strength', h('input', { type: 'range', min: 0.05, max: 1, step: 0.05, value: st.strength, oninput: (e) => { e.target.previousSibling.textContent = `Strength ${e.target.value}`; } }), true)));
+      side.append(h('h3', {}, 'Size'),
+        h('div', { class: 'row' }, field('Preset', h('select', { onchange: (e) => { const p = SIZES.find((s) => s[0] === e.target.value); if (p) { st.width = p[1]; st.height = p[2]; draw(); } } }, h('option', {}, 'Custom'), SIZES.map((s) => h('option', { value: s[0], ...(s[1] === st.width && s[2] === st.height ? { selected: true } : {}) }, s[0])))),
+          field('Width', bind('width', h('input', { type: 'number', step: 64, value: st.width }), true)), field('Height', bind('height', h('input', { type: 'number', step: 64, value: st.height }), true))),
+        hw && Math.max(st.width, st.height) > hw.maxSide ? h('div', { class: 'hint', style: 'color:var(--accent)' }, `Your hardware (${hw.tier}) is comfortable up to ${hw.maxSide}px. Larger sizes may run out of memory.`) : null,
+        h('h3', {}, 'Sampling'),
+        h('div', { class: 'row' }, field('Steps', bind('steps', h('input', { type: 'number', min: 1, max: 150, value: st.steps }), true)), field('CFG', bind('cfg', h('input', { type: 'number', step: 0.5, value: st.cfg }), true)), field('Batch', bind('batch', h('input', { type: 'number', min: 1, max: 64, value: st.batch }), true))),
+        field('Sampler', bind('sampler', Object.assign(h('select', {}, SAMPLERS.map((s) => h('option', {}, s))), { value: st.sampler }))),
+        h('label', {}, 'Seed (-1 = random)'),
+        h('div', { class: 'row' }, bind('seed', h('input', { type: 'number', value: st.seed }), true), h('button', { class: 'b fix', title: 'Random', onclick: () => { st.seed = -1; draw(); } }, '🎲'), h('button', { class: 'b fix', title: 'Use last seed', onclick: () => { const last = [...S.jobs.values()].filter((j) => j.results?.length).sort((a, b) => b.created - a.created)[0]; if (last) { st.seed = last.results[0].seed; draw(); } } }, '↺')),
+        h('h3', {}, 'LoRA'),
+        loraBlock(st, draw),
+        h('h3', {}, 'ControlNet'),
+        controlBlock(st, draw),
+        h('h3', {}, 'Character'),
+        field('Keep a character consistent', Object.assign(h('select', { onchange: (e) => { st.characterId = e.target.value; } }, h('option', { value: '' }, 'None'), S.characters.map((c) => h('option', { value: c.id }, c.name))), { value: st.characterId })),
+        h('details', { style: 'margin-top:12px' }, h('summary', { style: 'cursor:pointer;color:var(--dim)' }, 'Advanced'),
+          field('VAE', bind('vae', modelSelect('vae', st.vae, { onchange: (e) => { st.vae = e.target.value; } }))),
+          field('CLIP skip (0 = default)', bind('clipSkip', h('input', { type: 'number', min: 0, max: 12, value: st.clipSkip }), true)),
+          isFlux() ? h('div', {}, h('div', { class: 'hint' }, 'FLUX components'), field('CLIP-L', compSel('clip_l')), field('T5-XXL', compSel('t5xxl')), field('VAE (above)', h('span', {}))) : null),
+        presetBlock(st, draw));
+    } else {
+      side.append(imageField('Image to upscale', st.init, (d) => { st.init = d; draw(); }), field('Upscaler model', bind('upscaleModel', modelSelect('upscalers', st.upscaleModel, { empty: 'Select upscaler', onchange: (e) => { st.upscaleModel = e.target.value; } }))),
+        S.settings.backend === 'a1111' ? h('div', { class: 'hint' }, 'For A1111 enter the upscaler name, e.g. R-ESRGAN 4x+') : null);
+    }
+    side.append(h('div', { style: 'height:16px' }), h('button', { class: 'b primary', style: 'width:100%;padding:12px', onclick: submit }, st.mode === 'upscale' ? 'Upscale' : 'Generate'));
+  }
+  function compSel(k) { const s = modelSelect('encoders', st.components[k], { empty: 'Select file', onchange: (e) => { st.components[k] = e.target.value; } }); return s; }
+
+  async function submit() {
+    try {
+      const body = { ...st, components: st.components };
+      if (st.mode === 'img2img' && !st.init) throw new Error('Pick an input image first');
+      if (!st.controlnet.model || !st.controlnet.image) delete body.controlnet;
+      if (st.mode === 'upscale') { body.upscaleModel = st.upscaleModel; }
+      const j = await api('POST', '/generate', body);
+      S.jobs.set(j.id, j);
+      drawStage();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function drawStage() {
+    stage.innerHTML = '';
+    const jobs = [...S.jobs.values()].sort((a, b) => b.created - a.created);
+    if (!jobs.length) { stage.append(h('div', { class: 'empty' }, h('div', { class: 'moon' }, '☾'), h('h2', {}, 'Nothing yet'), h('p', {}, S.models.checkpoints?.length ? 'Write a prompt and press Generate.' : 'No models installed. Open Models and download a starter model first.'))); return; }
+    for (const j of jobs.slice(0, 8)) {
+      const blk = h('div', {}, h('div', { class: 'hint', style: 'margin:0 0 6px' }, `${j.request.mode} · ${(j.request.prompt || '').slice(0, 90)}`));
+      if (j.status === 'running' || j.status === 'queued') blk.append(progressBlock(j));
+      else if (j.status === 'error') blk.append(h('div', { class: 'card', style: 'color:var(--err)' }, j.error));
+      else if (j.status === 'cancelled') blk.append(h('div', { class: 'card' }, 'Cancelled'));
+      if (j.results?.length) blk.append(h('div', { class: 'results' }, j.results.map((r) => h('div', { class: 'thumb', style: 'aspect-ratio:auto', onclick: () => openLightbox(r) }, h('img', { src: imgUrl(r), style: 'height:auto' }), h('div', { class: 'meta' }, `seed ${r.seed}`)))));
+      stage.append(blk);
+    }
+  }
+  const sub = (kind) => { if (S.view !== 'create') return; if (kind === 'models') draw(); else drawStage(); };
+  S.listeners.add(sub); root._cleanup = () => S.listeners.delete(sub);
+  draw(); drawStage();
+}
+
+function imageField(lbl, value, set) {
+  return h('div', {}, h('label', {}, lbl), value ? h('img', { src: value, style: 'max-width:100%;max-height:150px;border-radius:8px;display:block;margin-bottom:6px' }) : null,
+    h('button', { class: 'b sm', onclick: () => pickImage(set) }, value ? 'Change image' : 'Choose image'));
+}
+function loraBlock(st, draw) {
+  const list = S.models.loras || [];
+  return h('div', {}, h('div', { class: 'chips' }, st.loras.map((l, i) => h('span', { class: 'chip' }, l.name, h('input', { type: 'number', step: 0.1, value: l.weight, style: 'width:60px;padding:2px 4px', oninput: (e) => (l.weight = Number(e.target.value)) }), h('b', { onclick: () => { st.loras.splice(i, 1); draw(); } }, '×')))),
+    list.length ? h('select', { style: 'margin-top:8px', onchange: (e) => { if (e.target.value) { st.loras.push({ name: e.target.value, weight: 0.8 }); draw(); } } }, h('option', { value: '' }, 'Add LoRA...'), list.map((m) => h('option', { value: m.name }, `${m.name} (${m.family})`))) : h('div', { class: 'hint' }, 'No LoRAs yet. Import some in Models.'));
+}
+function controlBlock(st, draw) {
+  return h('div', {}, h('label', {}, 'Model'), modelSelect('controlnet', st.controlnet.model, { empty: 'Off', onchange: (e) => { st.controlnet.model = e.target.value; draw(); } }),
+    st.controlnet.model ? h('div', {}, imageField('Control image (edge map, pose, depth)', st.controlnet.image, (d) => { st.controlnet.image = d; draw(); }), h('label', {}, `Strength ${st.controlnet.strength}`), h('input', { type: 'range', min: 0, max: 2, step: 0.05, value: st.controlnet.strength, oninput: (e) => { st.controlnet.strength = Number(e.target.value); e.target.previousSibling.textContent = `Strength ${e.target.value}`; } })) : null);
+}
+function presetBlock(st, draw) {
+  return h('div', {}, h('h3', {}, 'Presets'), h('div', { class: 'row' },
+    Object.assign(h('select', { id: 'preset-sel' }, h('option', { value: '' }, 'Load preset...'), S.presets.map((p) => h('option', { value: p.id }, p.name))), {}),
+    h('button', { class: 'b fix sm', onclick: () => { const p = S.presets.find((x) => x.id === $('#preset-sel').value); if (p) { Object.assign(st, structuredClone(p.data)); draw(); } } }, 'Load'),
+    h('button', { class: 'b fix sm', onclick: async () => { const name = prompt('Preset name'); if (!name) return; const { init, controlnet, ...data } = st; await api('POST', '/presets', { name, data }); await refresh(['presets']); draw(); toast('Preset saved'); } }, 'Save')));
+}
+
+// ---------- History ----------
+async function renderGallery(root) {
+  const page = h('div', { class: 'page' });
+  root.append(page);
+  let q = '', fav = false;
+  async function load() {
+    const recs = await api('GET', `/history?q=${encodeURIComponent(q)}&favorite=${fav ? 1 : 0}`);
+    grid.innerHTML = '';
+    if (!recs.length) grid.append(h('div', { class: 'empty', style: 'grid-column:1/-1;padding:60px 0' }, 'No images yet.'));
+    for (const r of recs) grid.append(h('div', { class: 'thumb', onclick: () => openLightbox(r, { onDelete: async () => { await api('DELETE', `/history?id=${r.id}`); load(); } }) }, h('img', { src: imgUrl(r), loading: 'lazy' }),
+      h('div', { class: 'meta' }, (r.prompt || '').slice(0, 80)),
+      h('button', { class: 'b sm', style: 'position:absolute;top:6px;right:6px;padding:2px 7px', onclick: async (e) => { e.stopPropagation(); await api('PATCH', `/history?id=${r.id}`, { favorite: !r.favorite }); load(); } }, r.favorite ? '★' : '☆')));
+  }
+  const grid = h('div', { class: 'grid' });
+  page.append(h('h2', {}, 'History'), h('p', { class: 'sub' }, 'Every image keeps its full settings. Open one to reuse its seed and parameters.'),
+    h('div', { class: 'row', style: 'max-width:520px;margin-bottom:14px' }, h('input', { placeholder: 'Search prompts...', oninput: (e) => { q = e.target.value; load(); } }), h('button', { class: 'b fix', onclick: (e) => { fav = !fav; e.target.textContent = fav ? '★ Favorites' : '☆ Favorites'; load(); } }, '☆ Favorites')), grid);
+  load();
+}
+
+// ---------- Characters ----------
+function renderCharacters(root) {
+  const page = h('div', { class: 'page' });
+  root.append(page);
+  function draw(editing) {
+    page.innerHTML = '';
+    page.append(h('h2', {}, 'Characters'), h('p', { class: 'sub' }, 'A character locks a description, LoRAs, a seed and an optional reference image, then applies them to every generation you pick it for.'));
+    const c = editing || { name: '', prompt: '', negative: '', loras: [], seed: -1, lockSeed: false, useReference: false, referenceStrength: 0.75, referenceImage: '', model: '' };
+    const f = (l, el) => h('div', {}, h('label', {}, l), el);
+    page.append(h('div', { class: 'card', style: 'max-width:620px;margin-bottom:20px' },
+      f('Name', Object.assign(h('input', { oninput: (e) => (c.name = e.target.value) }), { value: c.name })),
+      f('Fixed description (appearance, outfit, style)', Object.assign(h('textarea', { oninput: (e) => (c.prompt = e.target.value) }), { value: c.prompt })),
+      f('Fixed negative prompt', Object.assign(h('textarea', { style: 'min-height:50px', oninput: (e) => (c.negative = e.target.value) }), { value: c.negative })),
+      f('Preferred model (optional)', modelSelect('checkpoints', c.model, { onchange: (e) => (c.model = e.target.value) })),
+      h('label', {}, 'LoRAs'), loraBlock(c, () => draw(c)),
+      h('div', { class: 'row', style: 'margin-top:10px' }, f('Seed', Object.assign(h('input', { type: 'number', oninput: (e) => (c.seed = Number(e.target.value)) }), { value: c.seed })), h('label', { style: 'display:flex;gap:8px;align-items:center;margin-top:20px;color:var(--text)' }, Object.assign(h('input', { type: 'checkbox', onchange: (e) => (c.lockSeed = e.target.checked) }), { checked: c.lockSeed }), 'Lock seed')),
+      h('div', { style: 'margin-top:10px' }, imageField('Reference image', c.referenceImage, (d) => { c.referenceImage = d; draw(c); })),
+      h('label', { style: 'display:flex;gap:8px;align-items:center;color:var(--text)' }, Object.assign(h('input', { type: 'checkbox', onchange: (e) => (c.useReference = e.target.checked) }), { checked: c.useReference }), 'Use the reference as an image-to-image start (text mode)'),
+      h('div', { class: 'hint' }, 'Honest note: consistency comes from the locked description, LoRA and seed. The reference works as a light image-to-image start, not as face transfer. Train or import a character LoRA for the strongest effect.'),
+      h('div', { style: 'margin-top:14px' }, h('button', { class: 'b primary', onclick: async () => { try { await api('POST', '/characters', c); await refresh(['characters']); toast('Saved'); draw(); } catch (e) { toast(e.message, true); } } }, 'Save character'))));
+    page.append(h('div', { class: 'grid' }, S.characters.map((ch) => h('div', { class: 'card' }, ch.referenceImage ? h('img', { src: ch.referenceImage, style: 'width:100%;height:150px;object-fit:cover;border-radius:8px;margin-bottom:8px' }) : null, h('b', {}, ch.name), h('div', { class: 'hint' }, (ch.prompt || '').slice(0, 100)),
+      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'b sm', onclick: () => draw(structuredClone(ch)) }, 'Edit'), h('button', { class: 'b sm danger', onclick: async () => { await api('DELETE', `/characters?id=${ch.id}`); await refresh(['characters']); draw(); } }, 'Delete'))))));
+  }
+  draw();
+}
+
+// ---------- Models ----------
+function renderModels(root) {
+  const page = h('div', { class: 'page' });
+  root.append(page);
+  const sub = (k) => { if (S.view === 'models' && (k === 'models' || k === 'task')) draw(); };
+  S.listeners.add(sub); root._cleanup = () => S.listeners.delete(sub);
+  let hfResults = [], hfFiles = [], hfRepo = '', hfKind = 'checkpoints';
+  function draw() {
+    page.innerHTML = '';
+    const tasks = [...S.tasks.values()].filter((t) => t.status === 'running').map((t) => h('div', { class: 'card', style: 'margin-bottom:8px' }, t.title, h('div', { class: 'progress', style: 'margin-top:6px' }, h('div', { style: `width:${t.total ? Math.round((t.done / t.total) * 100) : 5}%` })), h('div', { class: 'hint' }, t.total ? `${fmtMB(Math.round(t.done / 1048576))} / ${fmtMB(Math.round(t.total / 1048576))}` : 'Starting...')));
+    page.append(h('h2', {}, 'Models'), h('p', { class: 'sub' }, `Stored in ${S.status?.modelsDir || ''}. Models come from your disk or Hugging Face. Check each model's license before use.`), ...tasks);
+    const kinds = ['checkpoints', 'loras', 'controlnet', 'vae', 'encoders', 'upscalers', 'embeddings'];
+    for (const k of kinds) {
+      const list = S.models[k] || [];
+      page.append(h('h3', {}, `${k} (${list.length})`));
+      if (list.length) page.append(h('table', {}, h('tr', {}, ['Name', 'Family', 'Quant', 'Size', ''].map((t) => h('th', {}, t))), list.map((m) => h('tr', {}, h('td', {}, m.name), h('td', {}, m.family ? h('span', { class: 'tag ' + m.family }, m.family) : ''), h('td', {}, m.quant), h('td', {}, fmtMB(m.sizeMB)), h('td', {}, h('button', { class: 'b sm danger', onclick: async () => { if (confirm('Delete ' + m.name + '?')) { try { await api('DELETE', `/models?kind=${k}&name=${encodeURIComponent(m.name)}`); await refresh(['models']); draw(); } catch (e) { toast(e.message, true); } } } }, 'Delete'))))));
+    }
+    page.append(h('h3', {}, 'Import'), h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Local file path'), h('input', { id: 'imp-path', placeholder: 'C:\\Models\\my-model.safetensors' })), h('div', { class: 'fix', style: 'width:150px' }, h('label', {}, 'Type'), kindSel('imp-kind')), h('div', { class: 'fix', style: 'width:120px' }, h('label', {}, 'Mode'), h('select', { id: 'imp-mode' }, h('option', { value: 'copy' }, 'Copy'), h('option', { value: 'link' }, 'Link (no copy)'))),
+        h('button', { class: 'b fix', onclick: async () => { try { await api('POST', '/models/import', { path: $('#imp-path').value.trim(), kind: $('#imp-kind').value, mode: $('#imp-mode').value }); await refresh(['models']); draw(); toast('Imported'); } catch (e) { toast(e.message, true); } } }, 'Import'),
+        window.tsuki ? h('button', { class: 'b fix', onclick: async () => { const p = await window.tsuki.pickFile({ filters: [{ name: 'Models', extensions: ['safetensors', 'gguf', 'ckpt', 'pt', 'pth'] }] }); if (p) $('#imp-path').value = p; } }, 'Browse') : null)));
+    page.append(h('h3', {}, 'Hugging Face'), h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Search, or paste a repo / file URL'), h('input', { id: 'hf-q', placeholder: 'e.g. sdxl gguf, flux gguf, user/repo', onkeydown: (e) => e.key === 'Enter' && hfGo() })), h('div', { class: 'fix', style: 'width:150px' }, h('label', {}, 'Save as'), kindSel('hf-kind', hfKind)), h('button', { class: 'b fix', onclick: hfGo }, 'Search')),
+      hfResults.length ? h('table', { style: 'margin-top:10px' }, hfResults.map((r) => h('tr', {}, h('td', {}, r.id, r.gated ? h('span', { class: 'tag' }, ' gated') : ''), h('td', {}, `${r.downloads} dl`), h('td', {}, h('button', { class: 'b sm', onclick: () => listFiles(r.id) }, 'Files'))))) : null,
+      hfFiles.length ? h('div', {}, h('h3', {}, hfRepo), h('table', {}, hfFiles.map((f) => h('tr', {}, h('td', {}, f.path), h('td', {}, fmtMB(f.sizeMB)), h('td', {}, h('button', { class: 'b sm', onclick: async () => { try { await api('POST', '/models/hf', { repo: hfRepo, file: f.path, kind: $('#hf-kind').value }); toast('Download started'); } catch (e) { toast(e.message, true); } } }, 'Download')))))) : null));
+    page.append(h('h3', {}, 'Recommended downloads'), h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fill,minmax(300px,1fr))' }, (S.catalog || []).map((c) => h('div', { class: 'card' }, h('b', {}, c.title), h('div', { class: 'hint' }, `${c.kind} · ${fmtMB(c.sizeMB)} · ${c.license}`), h('div', { style: 'margin:6px 0;font-size:13px' }, c.note), h('button', { class: 'b sm', onclick: async () => { try { await api('POST', '/models/catalog', { id: c.id }); toast('Download started'); } catch (e) { toast(e.message, true); } } }, 'Download')))));
+  }
+  const kindSel = (id, v) => Object.assign(h('select', { id }, ['checkpoints', 'loras', 'controlnet', 'vae', 'encoders', 'upscalers', 'embeddings'].map((k) => h('option', {}, k))), { value: v || 'checkpoints' });
+  async function hfGo() {
+    const q = $('#hf-q').value.trim(); hfKind = $('#hf-kind').value;
+    try {
+      if (/huggingface\.co\/|^[\w.-]+\/[\w.-]+$/.test(q)) { await listFiles(q); }
+      else { hfResults = await api('GET', `/hf/search?q=${encodeURIComponent(q)}`); hfFiles = []; draw(); $('#hf-q').value = q; }
+    } catch (e) { toast(e.message, true); }
+  }
+  async function listFiles(r) { try { hfFiles = await api('GET', `/hf/files?repo=${encodeURIComponent(r)}`); hfRepo = r.replace(/^.*huggingface\.co\//, '').split('/').slice(0, 2).join('/'); draw(); } catch (e) { toast(e.message, true); } }
+  draw();
+}
+
+// ---------- Settings ----------
+function renderSettings(root) {
+  const page = h('div', { class: 'page' });
+  root.append(page);
+  const s = S.settings;
+  async function save(patch) { S.settings = await api('PUT', '/settings', patch); updateEngine(); toast('Saved'); }
+  const f = (l, el) => h('div', {}, h('label', {}, l), el);
+  const hw = S.hw;
+  page.append(h('h2', {}, 'Settings'), h('p', { class: 'sub' }, 'Everything runs locally unless you point a backend at a remote server or an API.'),
+    h('h3', {}, 'Detected hardware'),
+    h('div', { class: 'card', style: 'max-width:640px' }, hw ? [h('div', { class: 'kv' }, [['CPU', `${hw.cpu.model} (${hw.cpu.threads} threads)`], ['RAM', fmtMB(hw.ramMB)], ['GPU', hw.gpus.length ? hw.gpus.map((g) => `${g.name}${g.vramMB ? ' ' + fmtMB(g.vramMB) : ''}`).join(', ') : 'none detected'], ['Plan', `${hw.recommendation.tier} · engine build ${hw.recommendation.sdcppVariant} · up to ${hw.recommendation.maxSide}px`], ['Memory flags', hw.recommendation.flags.join(' ') || 'none']].flatMap(([k, v]) => [h('div', {}, k), h('div', {}, v)])), h('ul', { style: 'color:var(--dim);margin:10px 0 0;padding-left:18px' }, hw.recommendation.advice.map((a) => h('li', {}, a)))] : 'Detecting...'),
+    h('h3', {}, 'Backend'),
+    h('div', { class: 'card', style: 'max-width:640px' },
+      f('Active backend', Object.assign(h('select', { onchange: (e) => save({ backend: e.target.value }).then(() => { $('#main').innerHTML = ''; go('settings'); }) }, [['sdcpp', 'Built-in engine (stable-diffusion.cpp)'], ['comfyui', 'ComfyUI (local or remote)'], ['a1111', 'AUTOMATIC1111 / Forge API'], ['openai', 'OpenAI-compatible API (optional)']].map(([v, t]) => h('option', { value: v }, t))), { value: s.backend })),
+      s.backend === 'sdcpp' ? h('div', {}, h('div', { class: 'row', style: 'margin-top:10px' }, f('Engine binary (auto if empty)', Object.assign(h('input', { id: 's-bin' }), { value: s.sdcpp.bin })), f('Threads (0 = auto)', Object.assign(h('input', { id: 's-thr', type: 'number' }), { value: s.sdcpp.threads }))),
+        f('Extra sd-cli arguments', Object.assign(h('input', { id: 's-extra', placeholder: 'e.g. --diffusion-fa' }), { value: s.sdcpp.extraArgs })),
+        h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'b', onclick: () => api('POST', '/engine/install', {}).then(() => toast('Installing engine for your hardware...')).catch((e) => toast(e.message, true)) }, 'Install / update engine'), h('button', { class: 'b', onclick: () => save({ sdcpp: { bin: $('#s-bin').value, threads: Number($('#s-thr').value), extraArgs: $('#s-extra').value } }) }, 'Save'))) : null,
+      s.backend === 'comfyui' ? h('div', {}, f('ComfyUI URL', Object.assign(h('input', { id: 'c-url' }), { value: s.comfyui.url })), f('Auth header (optional, "Header: value")', Object.assign(h('input', { id: 'c-auth', type: 'password' }), { value: s.comfyui.authHeader })), h('div', { class: 'hint' }, 'Checkpoint, LoRA and ControlNet names must match the files on that server.'), h('div', { style: 'margin-top:10px' }, h('button', { class: 'b', onclick: () => save({ comfyui: { url: $('#c-url').value, authHeader: $('#c-auth').value } }) }, 'Save'))) : null,
+      s.backend === 'a1111' ? h('div', {}, f('API URL (start it with --api)', Object.assign(h('input', { id: 'a-url' }), { value: s.a1111.url })), f('Auth header (optional)', Object.assign(h('input', { id: 'a-auth', type: 'password' }), { value: s.a1111.authHeader })), h('div', { style: 'margin-top:10px' }, h('button', { class: 'b', onclick: () => save({ a1111: { url: $('#a-url').value, authHeader: $('#a-auth').value } }) }, 'Save'))) : null,
+      s.backend === 'openai' ? h('div', {}, f('Base URL', Object.assign(h('input', { id: 'o-url' }), { value: s.openai.baseUrl })), f('API key', Object.assign(h('input', { id: 'o-key', type: 'password' }), { value: s.openai.apiKey })), f('Model', Object.assign(h('input', { id: 'o-model' }), { value: s.openai.model })), h('div', { class: 'hint' }, 'Optional. Your provider\'s own content rules apply to that backend.'), h('div', { style: 'margin-top:10px' }, h('button', { class: 'b', onclick: () => save({ openai: { baseUrl: $('#o-url').value, apiKey: $('#o-key').value, model: $('#o-model').value } }) }, 'Save'))) : null,
+      h('div', { style: 'margin-top:12px' }, h('button', { class: 'b', onclick: async () => { const r = await api('POST', '/backend/test', {}); toast(r.message, !r.ok); } }, 'Test connection'))),
+    h('h3', {}, 'Memory'), h('div', { class: 'card', style: 'max-width:640px' }, f('Low-VRAM mode', Object.assign(h('select', { onchange: (e) => save({ lowVram: e.target.value }) }, [['auto', 'Auto (from detected hardware)'], ['on', 'Always on (offload to RAM, tile VAE, text encoder on CPU)'], ['off', 'Off']].map(([v, t]) => h('option', { value: v }, t))), { value: s.lowVram }))),
+    h('h3', {}, 'Storage and tokens'), h('div', { class: 'card', style: 'max-width:640px' },
+      f('Models folder (empty = default)', Object.assign(h('input', { id: 'm-dir' }), { value: s.modelsDir })),
+      f('Hugging Face token (only needed for gated models)', Object.assign(h('input', { id: 'hf-tok', type: 'password' }), { value: s.hfToken })),
+      h('div', { style: 'margin-top:10px' }, h('button', { class: 'b', onclick: () => save({ modelsDir: $('#m-dir').value, hfToken: $('#hf-tok').value }).then(() => refresh(['models'])) }, 'Save'))));
+}
+
+// ---------- Cloud ----------
+function renderCloud(root) {
+  const page = h('div', { class: 'page' });
+  root.append(page);
+  const base = 'https://raw.githubusercontent.com/tsukistudio-dev/tsuki-canvas/main/notebooks/';
+  page.append(h('h2', {}, 'Colab and Kaggle'), h('p', { class: 'sub' }, 'Optional. Borrow a free cloud GPU for big models, and keep the app on your PC.'),
+    h('div', { class: 'card', style: 'max-width:700px' }, h('ol', { style: 'line-height:1.7;margin:0;padding-left:18px' },
+      h('li', {}, 'Open a notebook below in Google Colab or Kaggle and run all cells.'),
+      h('li', {}, 'It starts ComfyUI with a public tunnel and prints an https URL.'),
+      h('li', {}, 'In Settings pick "ComfyUI" and paste that URL.'),
+      h('li', {}, 'Model names are the ones the notebook downloaded (listed in its output).')),
+      h('div', { class: 'row', style: 'margin-top:14px;flex-wrap:wrap' },
+        h('a', { href: 'https://colab.research.google.com/github/tsukistudio-dev/tsuki-canvas/blob/main/notebooks/colab_comfyui.ipynb', target: '_blank' }, h('button', { class: 'b' }, 'Open in Colab')),
+        h('a', { href: base + 'kaggle_comfyui.ipynb', target: '_blank' }, h('button', { class: 'b' }, 'Kaggle notebook (download .ipynb)'))),
+      h('div', { class: 'hint', style: 'margin-top:12px' }, 'Kaggle needs a phone-verified account to enable internet. Colab free sessions can disconnect. These services have their own terms; some limit what may run on them.')));
+}
+
+// ---------- shell ----------
+const views = { create: renderCreate, edit: renderEdit, gallery: renderGallery, characters: renderCharacters, models: renderModels, cloud: renderCloud, settings: renderSettings };
+export function go(view, extra) {
+  const main = $('#main');
+  main.firstChild?._cleanup?.();
+  main.innerHTML = '';
+  S.view = view;
+  $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  const root = h('div', { class: 'view' });
+  main.append(root);
+  views[view](root, extra);
+}
+$$('#nav button').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
+
+(async function init() {
+  try {
+    [S.settings, S.hw, S.catalog, S.status] = await Promise.all([api('GET', '/settings'), api('GET', '/hardware'), api('GET', '/catalog'), api('GET', '/status')]);
+    await refresh();
+    connectEvents();
+    updateEngine();
+    go(new URLSearchParams(location.search).get('view') || 'create');
+    if (S.settings.backend === 'sdcpp' && !S.status.engine.ok) toast('The image engine is not installed yet. Open Settings and click "Install / update engine".');
+  } catch (e) { document.body.append(h('pre', { class: 'pre' }, 'Failed to start: ' + e.message)); }
+})();

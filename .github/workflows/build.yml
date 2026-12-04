@@ -1,0 +1,33 @@
+name: Build Windows app
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Unit tests
+        run: node --test tests/unit.test.mjs
+      - name: Fetch engine (CPU build)
+        run: node scripts/fetch-engine.mjs
+      - name: End-to-end test on Windows with a real model
+        shell: bash
+        env:
+          TSUKI_HOME: ${{ runner.temp }}/tsuki-e2e
+          TSUKI_SD_BIN: ${{ github.workspace }}/bin/sd-cli.exe
+        run: node tests/e2e.mjs --full
+      - run: npm install --no-audit --no-fund
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TsukiCanvas-windows
+          path: |
+            dist/*.exe
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: dist/*.exe }
