@@ -27,6 +27,20 @@ jobs:
           path: ${{ runner.temp }}/tsuki-e2e/history/*.png
       - run: npm install --no-audit --no-fund
       - run: npm run dist
+      - name: Smoke test the packaged app (opens window, screenshots it)
+        shell: pwsh
+        env:
+          TSUKI_SMOKE: ${{ runner.temp }}\\smoke.png
+          TSUKI_HOME: ${{ runner.temp }}\\tsuki-smoke
+        run: |
+          $p = Start-Process -FilePath "dist\win-unpacked\Tsuki Canvas.exe" -PassThru -Wait
+          Write-Host "exit code $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: packaged-app-screenshot
+          path: ${{ runner.temp }}/smoke.png
       - uses: actions/upload-artifact@v4
         with:
           name: TsukiCanvas-windows
