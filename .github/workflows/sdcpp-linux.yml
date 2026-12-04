@@ -1,0 +1,18 @@
+name: Build stable-diffusion.cpp (Linux, for CI tests)
+on: workflow_dispatch
+env:
+  SDCPP_REF: 5fdf590
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: |
+          git clone https://github.com/leejet/stable-diffusion.cpp
+          cd stable-diffusion.cpp && git checkout $SDCPP_REF && git submodule update --init --recursive
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DSD_BUILD_EXAMPLES=ON
+          cmake --build build -j4
+          mkdir -p ../out && cp build/bin/sd-cli ../out/ 2>/dev/null || cp build/bin/sd ../out/sd-cli
+          cp -a build/bin/*.so* ../out/ 2>/dev/null || true
+          ls -la ../out
+      - uses: actions/upload-artifact@v4
+        with: { name: sd-linux, path: out }
