@@ -20,6 +20,11 @@ jobs:
           TSUKI_HOME: ${{ runner.temp }}/tsuki-e2e
           TSUKI_SD_BIN: ${{ github.workspace }}/bin/sd-cli.exe
         run: node tests/e2e.mjs --full
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-generated-images
+          path: ${{ runner.temp }}/tsuki-e2e/history/*.png
       - run: npm install --no-audit --no-fund
       - run: npm run dist
       - uses: actions/upload-artifact@v4
