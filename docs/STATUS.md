@@ -1,4 +1,4 @@
-# Test status (v0.2.0)
+# Test status (v0.2.1)
 
 Everything below was run on a GitHub Actions windows-latest runner (4 vCPU, 16 GB RAM, no GPU, so the CPU tier) with the real stable-diffusion.cpp engine (master-1187-5fdf590). Nothing was run on a GPU.
 
@@ -22,6 +22,7 @@ Everything below was run on a GitHub Actions windows-latest runner (4 vCPU, 16 G
 | FLUX schnell GGUF Q2_K | Import and detection PASS (FLUX detected from GGUF tensors, 16-channel VAE, encoders sorted). Generation NOT tested: the CI job was cancelled at its time limit during model downloads (about 70 min), before generating. FLUX is NOT proven to generate. | not run |
 
 ## Known issues
+- v0.2.0 had a UI bug: the Create panel stopped rendering after the Model field, so there was no Generate button. Fixed in v0.2.1 (the button is now also pinned to the bottom of the panel). Found by running the UI, which the earlier CI tests did not cover; all 7 views now load without errors in a headless browser check.
 - Illustrious and NoobAI need many steps (20+) and booru-style prompts. With few steps the output is noise. On CPU that is 20+ minutes per image.
 - Pony, Illustrious and NoobAI lineage is guessed from file name, metadata and tags. By tensors they are all SDXL.
 - The app is unsigned. Windows SmartScreen will warn: choose "More info" then "Run anyway".

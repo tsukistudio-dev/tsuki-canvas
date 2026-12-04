@@ -64,6 +64,7 @@ export function openLightbox(rec, actions = {}) {
 
 // ---------- Mature content helpers ----------
 const RATING_OPTS = [['sfw', 'SFW'], ['mature', 'Mature'], ['suggestive', 'Suggestive'], ['glamour', 'Glamour photography'], ['boudoir', 'Boudoir photography'], ['artistic_nudity', 'Artistic nudity'], ['nsfw', 'NSFW asset classification']];
+const field = (lbl, el) => h('div', {}, h('label', {}, lbl), el);
 const blurClass = (rec) => (rec.collection === 'mature' && S.settings.adult.visibility !== 'visible' ? 'blur' : '');
 function ratingBlock(st, draw) {
   const a = S.settings.adult;
@@ -101,7 +102,6 @@ function renderCreate(root, extra) {
   const stage = h('div', { class: 'stage' });
   root.append(side, stage);
   const bind = (key, el, num) => { el.addEventListener('input', () => { st[key] = num ? Number(el.value) : el.value; }); return el; };
-  const field = (lbl, el) => h('div', {}, h('label', {}, lbl), el);
 
   function draw() {
     side.innerHTML = '';
@@ -144,7 +144,7 @@ function renderCreate(root, extra) {
       side.append(imageField('Image to upscale', st.init, (d) => { st.init = d; draw(); }), field('Upscaler model', bind('upscaleModel', modelSelect('upscalers', st.upscaleModel, { empty: 'Select upscaler', onchange: (e) => { st.upscaleModel = e.target.value; } }))),
         S.settings.backend === 'a1111' ? h('div', { class: 'hint' }, 'For A1111 enter the upscaler name, e.g. R-ESRGAN 4x+') : null);
     }
-    side.append(h('div', { style: 'height:16px' }), h('button', { class: 'b primary', style: 'width:100%;padding:12px', onclick: submit }, st.mode === 'upscale' ? 'Upscale' : 'Generate'));
+    side.append(h('div', { class: 'genbar' }, h('button', { class: 'b primary', style: 'width:100%;padding:12px', onclick: submit }, st.mode === 'upscale' ? 'Upscale' : 'Generate')));
   }
   function compSel(k) { const s = modelSelect('encoders', st.components[k], { empty: 'Select file', onchange: (e) => { st.components[k] = e.target.value; } }); return s; }
 
