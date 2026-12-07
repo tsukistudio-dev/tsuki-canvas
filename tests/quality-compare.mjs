@@ -55,7 +55,9 @@ const sug = await call('GET', '/suggest?model=sdxl-base-1.0-Q8_0.gguf');
 console.log('APP SUGGESTS', JSON.stringify(sug));
 // The suggestion is clamped to this machine's comfortable size. On a 12 GB card that is 1024;
 // this CPU runner is clamped lower, so the comparison is pinned to the real desktop default.
-runs.push(await generate({ mode: 'txt2img', model: 'sdxl-base-1.0-Q8_0.gguf', prompt: PROMPT, negative: sug.negative, width: 1024, height: 1024, steps: sug.steps, cfg: sug.cfg, sampler: sug.sampler, seed: SEED }, 'new-sdxl-q8'));
+const SIZE = Number(process.env.TSUKI_COMPARE_SIZE || 1024);
+const STEPS = Number(process.env.TSUKI_COMPARE_STEPS || sug.steps);
+runs.push(await generate({ mode: 'txt2img', model: 'sdxl-base-1.0-Q8_0.gguf', prompt: PROMPT, negative: sug.negative, width: SIZE, height: SIZE, steps: STEPS, cfg: sug.cfg, sampler: sug.sampler, seed: SEED }, `new-sdxl-q8${SIZE !== 1024 ? '-s' + SIZE : ''}`));
 
 const out = { prompt: PROMPT, seed: SEED, hw: { cpu: hw.cpu.model, threads: hw.cpu.threads, ramMB: hw.ramMB, gpus: hw.gpus, tier: hw.recommendation.tier }, suggestion: sug, runs };
 fs.writeFileSync(path.join(OUT, 'timings.json'), JSON.stringify(out, null, 2));
