@@ -10,14 +10,29 @@ export const FAMILY_PRESETS = {
   sdxl: { width: 1024, height: 1024, steps: 30, cfg: 6, sampler: 'dpm++2m', negative: NEGATIVE_SDXL, clipSkip: 0, why: 'SDXL class: 1024px, 30 steps, CFG 6, DPM++ 2M, with a negative prompt' },
   sd3: { width: 1024, height: 1024, steps: 28, cfg: 4.5, sampler: 'euler', negative: '', clipSkip: 0, why: 'SD3 class: 1024px, 28 steps, CFG 4.5' },
   flux: { width: 1024, height: 1024, steps: 4, cfg: 1, sampler: 'euler', negative: '', clipSkip: 0, why: 'FLUX schnell: 4 steps, CFG 1, no negative prompt (it is distilled to ignore one)' },
+  sd2: { width: 768, height: 768, steps: 28, cfg: 7, sampler: 'euler_a', negative: NEGATIVE_SD, clipSkip: 0, why: 'SD 2.x class: 768px, 28 steps, CFG 7' },
   unknown: { width: 768, height: 768, steps: 24, cfg: 7, sampler: 'euler_a', negative: NEGATIVE_SD, clipSkip: 0, why: 'Architecture not identified: middle-of-the-road settings' },
 };
+
+// The detector can come back empty (a GGUF it could not parse, a file it has never seen). The file
+// name is a weak hint, but it is much better than handing an SDXL file the generic preset: that is
+// what made a good checkpoint produce a mediocre image.
+export function inferFamily(family, name = '') {
+  if (family && family !== 'unknown' && FAMILY_PRESETS[family]) return family;
+  const n = String(name || '').toLowerCase();
+  if (/flux|schnell/.test(n)) return 'flux';
+  if (/sdxl|xl[-_.]|pony|illustrious|noob|realvis|juggernaut|dreamshaper-xl|ponyxl/.test(n)) return 'sdxl';
+  if (/sd3|sd_3/.test(n)) return 'sd3';
+  if (/sd2|v2-1|512-base-ema/.test(n)) return 'sd2';
+  if (/sd15|sd1\.5|v1-5|bk-sdm|stable-diffusion-v1|sd_1|tiny|turbo|inpaint/.test(n)) return 'sd1';
+  return 'unknown';
+}
 
 // Turbo, LCM, Lightning, Hyper and tiny distilled models want very few steps and almost no guidance.
 const FAST = /(turbo|lightning|hyper|lcm|schnell|tiny|bk-sdm)/i;
 
 export function suggestFor({ family = 'unknown', name = '', hw } = {}) {
-  const fam = FAMILY_PRESETS[family] ? family : 'unknown';
+  const fam = inferFamily(family, name);
   const p = { ...FAMILY_PRESETS[fam] };
   let why = p.why;
   if (FAST.test(name) && fam !== 'flux') {

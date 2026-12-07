@@ -1,7 +1,7 @@
 {
   "name": "tsuki-canvas",
   "productName": "Tsuki Canvas",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Free, local-first, open-source AI image generation and editing studio.",
   "author": "Tsuki Studio",
   "license": "MIT",

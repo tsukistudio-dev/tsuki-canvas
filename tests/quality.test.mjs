@@ -2,7 +2,7 @@
 // generates looks good, so they are tested like any other behaviour.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { suggestFor, FAMILY_PRESETS, NEGATIVE_SDXL } from '../core/quality.js';
+import { suggestFor, inferFamily, FAMILY_PRESETS, NEGATIVE_SDXL } from '../core/quality.js';
 import { pickStarter, CATALOG } from '../core/models.js';
 
 const gpu = (vramMB) => ({ recommendation: { tier: vramMB >= 12000 ? 'high' : vramMB >= 6000 ? 'mid' : 'low', maxSide: vramMB >= 12000 ? 1536 : vramMB >= 6000 ? 1024 : 768 }, gpus: [{ vendor: 'nvidia', vramMB }] });
@@ -51,4 +51,17 @@ test('the starter picker matches the graphics card', () => {
   assert.equal(pickStarter(gpu(4096)).id, 'sdxl-base-q4');
   // No model picked for a card must ever be the rough CPU one.
   assert.ok(!pickStarter(gpu(6144)).cpu);
+});
+
+test('an undetected SDXL file still gets the SDXL preset (regression: the GGUF came back as unknown)', () => {
+  const s = suggestFor({ family: 'unknown', name: 'sdxl-base-1.0-Q8_0.gguf', hw: gpu(12288) });
+  assert.equal(s.family, 'sdxl');
+  assert.equal(s.width, 1024); assert.equal(s.steps, 30); assert.equal(s.cfg, 6); assert.equal(s.sampler, 'dpm++2m');
+  const f = suggestFor({ family: '', name: 'flux1-schnell-Q4_0.gguf', hw: gpu(12288) });
+  assert.equal(f.family, 'flux'); assert.equal(f.steps, 4);
+  const t = suggestFor({ family: null, name: 'sdxl-turbo-q4_0.gguf', hw: gpu(8192) });
+  assert.equal(t.family, 'sdxl'); assert.equal(t.steps, 6);
+  assert.equal(inferFamily('sd2', 'x'), 'sd2');
+  assert.equal(inferFamily('nonsense', 'bk-sdm-tiny-q4_0.gguf'), 'sd1');
+  assert.equal(inferFamily('nonsense', 'unlabelled.safetensors'), 'unknown');
 });

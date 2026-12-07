@@ -45,3 +45,6 @@ Run 47341432373 is marked failure, but neither job is a test failure. The noobai
 - First-run setup downloads the model that fits the detected card by itself, with a progress bar (`POST /api/setup/auto`, `GET /api/setup`). No usable GPU still gets the small CPU model, labelled as rough.
 - 44 unit tests pass (6 new: presets, turbo handling, hardware size clamp, catalog integrity, starter picker).
 - Not tested here: generation on a real RTX 3060. The comparison images were produced on a GitHub Actions CPU runner; timings there are not timings on his machine.
+
+## v0.2.5: preset detection for files the inspector cannot classify
+The v0.2.4 comparison run exposed a real bug: the SDXL Q8 GGUF came back from the inspector as an unidentified file, so it was given the generic preset (768px, 24 steps, CFG 7, euler_a) instead of the SDXL preset. The image was still good, which is exactly how this kind of bug survives unnoticed. `inferFamily()` in `core/quality.js` now falls back to the file name when the detector returns nothing, and the family `unknown` is no longer accepted as an answer. Regression test added: an undetected `sdxl-base-1.0-Q8_0.gguf` must get 1024 / 30 steps / CFG 6 / DPM++ 2M. 45 unit tests pass.
