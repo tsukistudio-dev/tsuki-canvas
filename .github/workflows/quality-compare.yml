@@ -1,0 +1,40 @@
+name: Quality comparison (old defaults vs new)
+# Same prompt and seed through the real engine: the rough CPU starter model that v0.2.3 shipped as the
+# default, then the SDXL path with the settings the app now fills in. Run by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: 'Prompt for both images'
+        default: 'portrait of a young woman with long red hair standing in a rainy neon-lit city street at night, cinematic lighting, detailed skin, 85mm photo'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node scripts/fetch-engine.mjs
+      - name: Generate both images
+        shell: bash
+        env:
+          TSUKI_HOME: ${{ runner.temp }}/tsuki-compare
+          TSUKI_SD_BIN: ${{ github.workspace }}/bin/sd-cli.exe
+          TSUKI_OUT: ${{ runner.temp }}/compare-out
+          TSUKI_COMPARE_PROMPT: ${{ inputs.prompt }}
+        run: |
+          set +e
+          node tests/quality-compare.mjs > "${{ runner.temp }}/compare.txt" 2>&1
+          status=$?
+          cat "${{ runner.temp }}/compare.txt"
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-compare
+          path: |
+            ${{ runner.temp }}/compare.txt
+            ${{ runner.temp }}/compare-out/**

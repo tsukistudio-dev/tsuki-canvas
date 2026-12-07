@@ -1,7 +1,7 @@
 {
   "name": "tsuki-canvas",
   "productName": "Tsuki Canvas",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Free, local-first, open-source AI image generation and editing studio.",
   "author": "Tsuki Studio",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "server": "node core/server.js",
-    "test": "node --test tests/unit.test.mjs tests/safeguards.test.mjs tests/models.test.mjs",
+    "test": "node --test tests/unit.test.mjs tests/safeguards.test.mjs tests/models.test.mjs tests/quality.test.mjs",
     "fetch-engine": "node scripts/fetch-engine.mjs",
     "dist": "electron-builder --win nsis portable --x64 --publish never"
   },

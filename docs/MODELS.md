@@ -50,3 +50,23 @@ Export from ComfyUI with **Save (API Format)** and import it. The app finds the 
 
 ## Test evidence
 See [STATUS.md](STATUS.md) for which architectures were actually loaded and generated with, and which were only detected.
+
+## Quality presets and the model the app picks for you
+A model is only half of it: steps, CFG, sampler, resolution and the negative prompt have to suit the architecture, or even a good checkpoint produces mush. The app now keeps a preset per architecture (`core/quality.js`) and fills the form in as soon as a model is chosen.
+
+| Architecture | Size | Steps | CFG | Sampler | Negative prompt |
+|---|---|---|---|---|---|
+| SD 1.5 class | 512 | 28 | 7 | DPM++ 2M | filled in |
+| SDXL class (incl. Pony, Illustrious, NoobAI, RealVisXL, Juggernaut) | 1024 | 30 | 6 | DPM++ 2M | filled in |
+| SD3 class | 1024 | 28 | 4.5 | Euler | none |
+| FLUX schnell | 1024 | 4 | 1 | Euler | none (it ignores one) |
+| Turbo / LCM / Lightning / Hyper / tiny distilled | per family | 6 | 1.5 | Euler a | filled in |
+
+Rules worth knowing:
+- The negative prompt is only filled when the box is still empty. Anything you type is never overwritten.
+- If the model name says turbo, LCM, Lightning or Hyper, the step count drops to 6 and CFG to 1.5. Those models are distilled for that; running them for 30 steps at CFG 6 burns minutes and makes the image worse.
+- On weak hardware the suggested size is reduced to what the machine can do and the reason is shown under the sampler.
+- "Use recommended" next to that line resets the form to the preset after you have changed something.
+
+### First run
+With no checkpoint installed, the app offers the model that fits the machine and starts the download itself (Settings keeps `setup.startedAt` so it happens once). The picker: no usable GPU → the small CPU model; 12 GB VRAM and up → SDXL base fp16 (6.6 GB); 6 to 8 GB → SDXL base Q8_0 GGUF (4.8 GB); under 6 GB → SDXL base Q4_0 GGUF (3.7 GB). FLUX is offered but not installed automatically: it needs the diffusion model plus CLIP-L, T5-XXL and the 16-channel VAE, which is a bigger decision than one click should make.

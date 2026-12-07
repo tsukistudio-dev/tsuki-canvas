@@ -12,7 +12,8 @@ export const DEFAULTS = {
   civitaiToken: '',
   adult: { confirmed: false, confirmedAt: 0, visibility: 'blurred', blurThumbnails: true, allowRemote: false }, // visibility: hidden | blurred | visible
   lowVram: 'auto', // auto | on | off
-  defaults: { width: 512, height: 512, steps: 20, cfg: 7, sampler: 'euler_a', seed: -1 },
+  defaults: { width: 512, height: 512, steps: 20, cfg: 7, sampler: 'euler_a', seed: -1, negative: '' },
+  setup: { startedAt: 0, starterId: '' }, // first-run model download
 };
 
 function merge(a, b) {

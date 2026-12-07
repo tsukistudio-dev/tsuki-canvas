@@ -27,7 +27,7 @@ The app adds no content filter of its own. Models keep their own licenses and an
 
 Download `TsukiCanvas-*-nsis.exe` (installer) or `*-portable.exe` from the Releases page or the latest Actions run. The CPU engine is bundled. On first start, Settings > "Install / update engine" fetches the CUDA or Vulkan build that matches your GPU. Windows SmartScreen may warn because the exe is not code-signed.
 
-Then open **Models** and download a starter model (BK-SDM Tiny is 654 MB and runs on anything).
+On first launch the app picks a model that suits your graphics card and downloads it itself, with a progress bar: SDXL base (fp16 on 12 GB and up, Q8 or Q4 GGUF on smaller cards). On a machine with no usable GPU it installs a small CPU model instead, and says plainly that the images will be rough. You can also pick anything else in **Models**: RealVisXL (photoreal SDXL), FLUX.1 schnell (Q3 or Q4), or your own files.
 
 ## Run from source
 

@@ -38,3 +38,10 @@ Run 47341432373 is marked failure, but neither job is a test failure. The noobai
 - ComfyUI, A1111 and OpenAI-compatible backends against real servers (mock protocol tests only)
 - LyCORIS generation, SD 2.x, SD3, other architectures (detect-only)
 - Colab and Kaggle notebooks
+
+## v0.2.4: model quality, presets and first-run setup
+- New per-architecture presets (`core/quality.js`): SDXL 1024/30/CFG 6/DPM++ 2M, SD 1.5 512/28/CFG 7, FLUX schnell 4/CFG 1, turbo/LCM 6 steps/CFG 1.5, and a negative prompt filled in by default. Applied by the Create view when a model is chosen, and used as the fallback for API callers that leave the fields out.
+- New GPU-class catalog entries with real sizes and licenses: SDXL base fp16 (6.6 GB), SDXL base Q8_0 (4.8 GB), SDXL base Q4_0 (3.7 GB), RealVisXL V4.0 fp16 (6.6 GB), FLUX schnell Q3_K_S (4.9 GB).
+- First-run setup downloads the model that fits the detected card by itself, with a progress bar (`POST /api/setup/auto`, `GET /api/setup`). No usable GPU still gets the small CPU model, labelled as rough.
+- 44 unit tests pass (6 new: presets, turbo handling, hardware size clamp, catalog integrity, starter picker).
+- Not tested here: generation on a real RTX 3060. The comparison images were produced on a GitHub Actions CPU runner; timings there are not timings on his machine.

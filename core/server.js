@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureDirs, dirs, files, MODEL_KINDS } from './paths.js';
 import { loadSettings, saveSettings, publicSettings, stripMasked } from './settings.js';
-import { listModels, importLocal, deleteModel, CATALOG, modelsRoot } from './models.js';
+import { listModels, importLocal, deleteModel, CATALOG, modelsRoot, pickStarter, detectFamily } from './models.js';
+import { suggestFor } from './quality.js';
 import { hfSearch, hfFiles, hfDownload, parseHfRef, download } from './downloader.js';
 import { listHistory, getRecord, updateRecord, deleteRecord, imagePath, newId } from './history.js';
 import { jsonStore } from './store.js';
@@ -98,6 +99,34 @@ export function createServer({ token = '' } = {}) {
     'GET /api/mature': async ({ url }) => { if (!loadSettings().adult.confirmed) throw new Error('Confirm age 18+ in Settings > Mature content first.'); try { return priv.listMature({ rating: url.searchParams.get('rating') || '' }); } catch (e) { if (e.message === 'Locked') throw new Error('The private workspace is locked.'); throw e; } },
     'DELETE /api/mature': async ({ url }) => { priv.deleteMature(url.searchParams.get('id')); return { ok: true }; },
     'GET /api/models/remote': async () => listRemoteModels(loadSettings()),
+    // Which settings suit this model on this machine. The Create view fills the form from this.
+    'GET /api/suggest': async ({ url }) => {
+      const st = loadSettings();
+      const name = url.searchParams.get('model') || '';
+      const hw = await hardware();
+      let family = '';
+      if (name) { try { family = detectFamily(resolveModel(st, 'checkpoints', name)); } catch { family = ''; } }
+      return { model: name, ...suggestFor({ family, name, hw }) };
+    },
+    // First run: what the app should install on its own, sized to this machine.
+    'GET /api/setup': async () => {
+      const st = loadSettings();
+      const hw = await hardware();
+      const installed = (listModels(st).checkpoints || []).length;
+      const starter = pickStarter(hw);
+      const vramMB = (hw.gpus || []).filter((g) => g.vendor === 'nvidia' || g.vendor === 'amd').map((g) => g.vramMB || 0).sort((a, b) => b - a)[0] || 0;
+      return { needed: !installed, installed, tier: hw.recommendation.tier, vramMB, startedAt: st.setup?.startedAt || 0, starter: starter ? { id: starter.id, title: starter.title, sizeMB: starter.sizeMB, license: starter.license, note: starter.note, minVramMB: starter.minVramMB || 0 } : null };
+    },
+    'POST /api/setup/auto': async () => {
+      const st = loadSettings();
+      if ((listModels(st).checkpoints || []).length) return { skipped: true, reason: 'A checkpoint is already installed.' };
+      const hw = await hardware();
+      const item = pickStarter(hw);
+      if (!item) throw new Error('No starter model is available for this machine');
+      const t = startTask(`Download ${item.title}`, (onP) => hfDownload(loadSettings(), item, onP));
+      saveSettings({ setup: { startedAt: Date.now(), starterId: item.id } });
+      return { taskId: t.id, item: { id: item.id, title: item.title, sizeMB: item.sizeMB, note: item.note } };
+    },
     'GET /api/catalog': async () => CATALOG,
     'POST /api/models/catalog': async ({ body }) => {
       const item = CATALOG.find((c) => c.id === body.id);

@@ -8,7 +8,8 @@ import { saveMature, requireWritable } from './private.js';
 import { loadWorkflow, analyzeWorkflow, workflowText } from './workflows.js';
 import { compatible } from './inspect.js';
 import { inspectWithRules } from './importer.js';
-import { resolveModel } from './models.js';
+import { resolveModel, detectFamily } from './models.js';
+import { suggestFor } from './quality.js';
 import * as sdcpp from './providers/sdcpp.js';
 import * as comfyui from './providers/comfyui.js';
 import * as a1111 from './providers/a1111.js';
@@ -35,23 +36,31 @@ export function applyCharacter(req, ch) {
   return r;
 }
 
+// The family of the chosen checkpoint, or '' when the model is unknown or not installed.
+function familyOf(settings, model) {
+  try { return detectFamily(resolveModel(settings, 'checkpoints', model)); } catch { return ''; }
+}
+
 export function normalize(input, settings, character) {
   let req = { ...input };
   if (!MODES.includes(req.mode)) req.mode = 'txt2img';
   req = applyCharacter(req, character);
   const d = settings.defaults;
+  // Model-aware fallbacks: a caller that leaves size, steps, CFG or the negative prompt out gets the
+  // settings that suit that model, not the generic 512/20/empty ones. The UI sends explicit values.
+  const sug = req.model ? suggestFor({ family: familyOf(settings, req.model), name: req.model }) : null;
   const num = (v, def, min, max) => Math.min(max, Math.max(min, Number.isFinite(+v) && v !== '' && v != null ? +v : def));
   const out = {
     ...req,
     prompt: String(req.prompt || '').trim(),
-    negative: String(req.negative || '').trim(),
-    width: Math.round(num(req.width, d.width, 64, 4096) / 8) * 8,
-    height: Math.round(num(req.height, d.height, 64, 4096) / 8) * 8,
-    steps: Math.round(num(req.steps, d.steps, 1, 150)),
-    cfg: num(req.cfg, d.cfg, 0, 30),
+    negative: String(req.negative ?? sug?.negative ?? d.negative ?? '').trim(),
+    width: Math.round(num(req.width, sug?.width ?? d.width, 64, 4096) / 8) * 8,
+    height: Math.round(num(req.height, sug?.height ?? d.height, 64, 4096) / 8) * 8,
+    steps: Math.round(num(req.steps, sug?.steps ?? d.steps, 1, 150)),
+    cfg: num(req.cfg, sug?.cfg ?? d.cfg, 0, 30),
     seed: Math.round(num(req.seed, -1, -1, 2 ** 32 - 1)),
     batch: Math.round(num(req.batch, 1, 1, 64)),
-    sampler: req.sampler || d.sampler,
+    sampler: req.sampler || sug?.sampler || d.sampler,
     loras: (req.loras || []).filter((l) => l?.name).map((l) => ({ name: l.name, weight: num(l.weight, 1, -2, 3) })),
   };
   if (out.mode === 'outpaint') out.mode = 'inpaint';

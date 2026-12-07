@@ -1,9 +1,28 @@
 import { $, $$, h, api, toast, fileToDataUrl, imgUrl, fmtMB, pickImage } from './lib.js';
 import { renderEdit } from './edit.js';
 
-export const S = { settings: null, hw: null, models: {}, jobs: new Map(), tasks: new Map(), characters: [], presets: [], view: 'create', draft: null, listeners: new Set() };
+export const S = { settings: null, hw: null, models: {}, jobs: new Map(), tasks: new Map(), characters: [], presets: [], view: 'create', draft: null, setup: null, listeners: new Set() };
 const SAMPLERS = ['euler_a', 'euler', 'heun', 'dpm2', 'dpm++2s_a', 'dpm++2m', 'dpm++2mv2', 'lcm', 'ddim_trailing', 'tcd', 'ipndm'];
 const SIZES = [['512x512', 512, 512], ['512x768', 512, 768], ['768x512', 768, 512], ['768x768', 768, 768], ['1024x1024', 1024, 1024], ['832x1216', 832, 1216], ['1216x832', 1216, 832]];
+const MODEL_RANK = { sdxl: 0, flux: 1, sd3: 2, sd1: 3 };
+// The best checkpoint already on disk, so the first Generate does not need a model picked by hand.
+function bestCheckpoint() {
+  const list = S.models.checkpoints || [];
+  const score = (m) => (MODEL_RANK[m.family] ?? 4) * 1e9 - (m.sizeMB || 0);
+  return [...list].sort((a, b) => score(a) - score(b))[0]?.name || '';
+}
+const suggestForModel = async (model) => { try { return await api('GET', `/suggest?model=${encodeURIComponent(model || '')}`); } catch { return null; } };
+// Apply a model's recommended settings. Steps, CFG, sampler and size always follow the model; the
+// negative prompt is only filled when it is still empty, so a prompt the person wrote is never overwritten.
+function applySuggestion(st, s, draw) {
+  if (!s || !s.family) return;
+  const changed = st.steps !== s.steps || st.cfg !== s.cfg || st.sampler !== s.sampler || st.width !== s.width || st.height !== s.height;
+  st.steps = s.steps; st.cfg = s.cfg; st.sampler = s.sampler; st.width = s.width; st.height = s.height;
+  st.clipSkip = s.clipSkip || 0;
+  if (!st.negative) st.negative = s.negative || '';
+  st.qualityWhy = s.why;
+  if (changed) draw();
+}
 
 export async function refresh(what = ['models', 'characters', 'presets']) {
   const jobs = [];
@@ -87,6 +106,7 @@ function ratingBlock(st, draw) {
 
 // ---------- Create ----------
 let createState = null;
+let appliedFor = '';
 function defaultsFrom(rec) {
   const d = S.settings.defaults;
   return { mode: 'txt2img', prompt: '', negative: '', model: '', vae: '', width: d.width, height: d.height, steps: d.steps, cfg: d.cfg, sampler: d.sampler, seed: -1, batch: 1, strength: 0.7, loras: [], clipSkip: 0, characterId: '', rating: 'sfw', attestOriginal: false, allowRemote: false, controlnet: { model: '', strength: 0.9, image: '' }, components: {}, upscaleModel: '', init: '', ...rec };
@@ -96,6 +116,7 @@ function renderCreate(root, extra) {
   const hw = S.hw?.recommendation;
   if (!createState || S.draft) { createState = defaultsFrom(S.draft || createState || {}); if (S.draft && !S.draft.keepSeed) createState.seed = -1; S.draft = null; }
   const st = createState;
+  if (!st.model) st.model = bestCheckpoint();
   if (extra?.upscale) { st.mode = 'upscale'; fetch(extra.upscale).then((r) => r.blob()).then(fileToDataUrl).then((d) => { st.init = d; draw(); }); }
   const isFlux = () => (S.models.checkpoints.find((m) => m.name === st.model)?.family === 'flux');
   const side = h('div', { class: 'side' });
@@ -124,6 +145,7 @@ function renderCreate(root, extra) {
         h('h3', {}, 'Sampling'),
         h('div', { class: 'row' }, field('Steps', bind('steps', h('input', { type: 'number', min: 1, max: 150, value: st.steps }), true)), field('CFG', bind('cfg', h('input', { type: 'number', step: 0.5, value: st.cfg }), true)), field('Batch', bind('batch', h('input', { type: 'number', min: 1, max: 64, value: st.batch }), true))),
         field('Sampler', bind('sampler', Object.assign(h('select', {}, SAMPLERS.map((s) => h('option', {}, s))), { value: st.sampler }))),
+        st.qualityWhy ? h('div', { class: 'hint', style: 'margin-top:6px' }, st.qualityWhy, ' ', h('button', { class: 'b sm', style: 'margin-left:4px', onclick: async () => { const s = await suggestForModel(st.model); if (s) applySuggestion(st, s, draw); } }, 'Use recommended')) : null,
         h('label', {}, 'Seed (-1 = random)'),
         h('div', { class: 'row' }, bind('seed', h('input', { type: 'number', value: st.seed }), true), h('button', { class: 'b fix', title: 'Random seed', onclick: () => { st.seed = -1; draw(); } }, 'Random'), h('button', { class: 'b fix', title: 'Use last seed', onclick: () => { const last = [...S.jobs.values()].filter((j) => j.results?.length).sort((a, b) => b.created - a.created)[0]; if (last) { st.seed = last.results[0].seed; draw(); } } }, 'Last')),
         h('h3', {}, 'LoRA'),
@@ -145,6 +167,10 @@ function renderCreate(root, extra) {
         S.settings.backend === 'a1111' ? h('div', { class: 'hint' }, 'For A1111 enter the upscaler name, e.g. R-ESRGAN 4x+') : null);
     }
     side.append(h('div', { class: 'genbar' }, h('button', { class: 'b primary', style: 'width:100%;padding:12px', onclick: submit }, st.mode === 'upscale' ? 'Upscale' : 'Generate')));
+    if (st.mode !== 'upscale' && st.model && appliedFor !== st.model) {
+      appliedFor = st.model;
+      suggestForModel(st.model).then((s) => applySuggestion(st, s, draw));
+    }
   }
   function compSel(k) { const s = modelSelect('encoders', st.components[k], { empty: 'Select file', onchange: (e) => { st.components[k] = e.target.value; } }); return s; }
 
@@ -163,7 +189,10 @@ function renderCreate(root, extra) {
   function drawStage() {
     stage.innerHTML = '';
     const jobs = [...S.jobs.values()].sort((a, b) => b.created - a.created);
-    if (!jobs.length) { stage.append(h('div', { class: 'empty' }, h('div', { class: 'moon' }, '☾'), h('h2', {}, 'Nothing yet'), h('p', {}, S.models.checkpoints?.length ? 'Write a prompt and press Generate.' : 'No models installed. Open Models and download a starter model first.'))); return; }
+    if (!jobs.length) {
+      if (!(S.models.checkpoints || []).length) { stage.append(setupBlock()); return; }
+      stage.append(h('div', { class: 'empty' }, h('div', { class: 'moon' }, '☾'), h('h2', {}, 'Nothing yet'), h('p', {}, 'Write a prompt and press Generate.'))); return;
+    }
     for (const j of jobs.slice(0, 8)) {
       const blk = h('div', {}, h('div', { class: 'hint', style: 'margin:0 0 6px' }, `${j.request.mode} · ${(j.request.prompt || '').slice(0, 90)}`));
       if (j.status === 'running' || j.status === 'queued') blk.append(progressBlock(j));
@@ -176,6 +205,21 @@ function renderCreate(root, extra) {
   const sub = (kind) => { if (S.view !== 'create') return; if (kind === 'models') draw(); else drawStage(); };
   S.listeners.add(sub); root._cleanup = () => S.listeners.delete(sub);
   draw(); drawStage();
+}
+
+// First run: install a model that is worth judging the app by, without asking the person to hunt for one.
+function setupBlock() {
+  const running = [...S.tasks.values()].filter((t) => t.status === 'running');
+  const info = S.setup || {};
+  const item = info.starter;
+  const where = info.tier === 'cpu' ? 'this computer (no usable GPU found, so a small CPU model)' : `your GPU (${fmtMB(info.vramMB || 0)} VRAM)`;
+  return h('div', { class: 'card', style: 'max-width:620px' },
+    h('h2', { style: 'color:var(--text);margin:0 0 8px' }, 'Setting up a model'),
+    item ? h('p', {}, `The app is fetching ${item.title} for ${where}. This is the part that decides whether the images look good: the small starter model older builds used was the reason they looked rough.`) : h('p', {}, 'No model is installed yet.'),
+    item && item.note ? h('div', { class: 'hint' }, item.note) : null,
+    ...running.map((t) => h('div', { style: 'margin-top:12px' }, h('div', {}, t.title), h('div', { class: 'progress', style: 'margin-top:6px' }, h('div', { style: `width:${t.total ? Math.round((t.done / t.total) * 100) : 3}%` })), h('div', { class: 'hint' }, t.total ? `${fmtMB(Math.round(t.done / 1048576))} / ${fmtMB(Math.round(t.total / 1048576))}` : 'Starting...'))),
+    !running.length ? h('div', { style: 'margin-top:12px' }, h('button', { class: 'b primary', onclick: async () => { try { const r = await api('POST', '/setup/auto', {}); toast(r.skipped ? 'A model is already installed' : `Downloading ${r.item.title}`); await refresh(['models']); drawStage(); } catch (e) { toast(e.message, true); } } }, item ? `Download (${fmtMB(item.sizeMB)})` : 'Download a model'), ' ', h('button', { class: 'b sm', onclick: () => go('models') }, 'Pick another model')) : null,
+    h('div', { class: 'hint', style: 'margin-top:12px' }, 'Everything is local. Models are stored in your models folder and can be deleted from the Models tab.'));
 }
 
 function imageField(lbl, value, set) {
@@ -321,7 +365,7 @@ function renderModels(root) {
       h('div', { class: 'hint' }, 'Import a workflow saved with "Save (API Format)". It runs on the ComfyUI backend. The app swaps in your prompt, negative prompt and seed and leaves the graph as you built it. Safeguards also read the workflow\'s own prompt text.'),
       h('div', { class: 'row' }, h('input', { id: 'wf-name', placeholder: 'Name' }), window.tsuki ? null : null, h('input', { id: 'wf-file', type: 'file', accept: '.json', style: 'max-width:240px' }), h('button', { class: 'b fix', onclick: async () => { try { const file = $('#wf-file').files[0]; if (!file) throw new Error('Choose a .json file'); const r = await api('POST', '/workflows', { name: $('#wf-name').value || file.name.replace(/\.json$/, ''), json: await file.text() }); toast(`Imported ${r.id}: ${r.analysis.nodeCount} nodes, ${r.analysis.models.length} models${r.analysis.problems.length ? '. ' + r.analysis.problems.join(' ') : ''}`); wfs = await api('GET', '/workflows'); draw(); } catch (e) { toast(e.message, true); } } }, 'Import')),
       wfs.map((w) => h('div', { class: 'row', style: 'margin-top:6px' }, h('span', {}, `${w.id} · ${w.nodeCount ?? '?'} nodes · ${w.canRun ? 'runnable' : 'cannot set seed/prompt'}`), h('button', { class: 'b sm', onclick: async () => { try { const r = await api('POST', '/workflows/check', { id: w.id }); toast(r.ok ? 'Server has every node and model this workflow uses' : `Missing on server: ${[...r.missingNodes, ...r.missingModels.map((m) => m.name)].join(', ')}`, !r.ok); } catch (e) { toast(e.message, true); } } }, 'Check on ComfyUI server'), h('button', { class: 'b sm danger', onclick: async () => { await api('DELETE', `/workflows?id=${w.id}`); wfs = await api('GET', '/workflows'); draw(); } }, 'Delete')))));
-    page.append(h('h3', {}, 'Recommended downloads'), h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fill,minmax(300px,1fr))' }, (S.catalog || []).map((c) => h('div', { class: 'card' }, h('b', {}, c.title), h('div', { class: 'hint' }, `${c.kind} · ${fmtMB(c.sizeMB)} · ${c.license}`), h('div', { style: 'margin:6px 0;font-size:13px' }, c.note), h('button', { class: 'b sm', onclick: async () => { try { await api('POST', '/models/catalog', { id: c.id }); toast('Download started'); } catch (e) { toast(e.message, true); } } }, 'Download')))));
+    page.append(h('h3', {}, 'Recommended downloads'), h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fill,minmax(300px,1fr))' }, (S.catalog || []).map((c) => h('div', { class: 'card' }, h('b', {}, c.title), c.id === S.setup?.starter?.id ? h('span', { class: 'tag ok' }, ' picked for your PC') : null, h('div', { class: 'hint' }, `${c.kind} · ${fmtMB(c.sizeMB)} · ${c.license}${c.minVramMB ? ' · needs about ' + fmtMB(c.minVramMB) + ' VRAM' : ''}`), h('div', { style: 'margin:6px 0;font-size:13px' }, c.note), h('button', { class: 'b sm', onclick: async () => { try { await api('POST', '/models/catalog', { id: c.id }); toast('Download started'); } catch (e) { toast(e.message, true); } } }, 'Download')))));
   }
   const kindSel = (id, v) => Object.assign(h('select', { id }, ['auto', ...KINDS_ALL].map((k) => h('option', { value: k }, k === 'auto' ? 'auto-detect' : k))), { value: v || 'auto' });
   let hfKindDefault = 'auto';
@@ -435,8 +479,13 @@ $$('#nav button').forEach((b) => b.addEventListener('click', () => go(b.dataset.
   try {
     [S.settings, S.hw, S.catalog, S.status] = await Promise.all([api('GET', '/settings'), api('GET', '/hardware'), api('GET', '/catalog'), api('GET', '/status')]);
     await refresh();
+    S.setup = await api('GET', '/setup').catch(() => null);
     connectEvents();
     updateEngine();
+    // First run: start the right model download by itself, once. The Create view shows its progress.
+    if (S.setup?.needed && !S.settings.setup?.startedAt && S.settings.backend === 'sdcpp') {
+      api('POST', '/setup/auto', {}).then((r) => { if (r?.item) toast(`Downloading ${r.item.title} (${fmtMB(r.item.sizeMB)}) for your PC`); }).catch(() => {});
+    }
     go(new URLSearchParams(location.search).get('view') || 'create');
     if (S.settings.backend === 'sdcpp' && !S.status.engine.ok) toast('The image engine is not installed yet. Open Settings and click "Install / update engine".');
   } catch (e) { document.body.append(h('pre', { class: 'pre' }, 'Failed to start: ' + e.message)); }
