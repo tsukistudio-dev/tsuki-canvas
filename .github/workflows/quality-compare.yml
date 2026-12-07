@@ -4,6 +4,12 @@ name: Quality comparison (old defaults vs new)
 on:
   workflow_dispatch:
     inputs:
+      size:
+        description: 'Size for the new SDXL image (default 1024)'
+        default: '1024'
+      steps:
+        description: 'Steps for the new SDXL image (empty = the app preset)'
+        default: ''
       prompt:
         description: 'Prompt for both images'
         default: 'portrait of a young woman with long red hair standing in a rainy neon-lit city street at night, cinematic lighting, detailed skin, 85mm photo'
@@ -25,6 +31,8 @@ jobs:
           TSUKI_SD_BIN: ${{ github.workspace }}/bin/sd-cli.exe
           TSUKI_OUT: ${{ runner.temp }}/compare-out
           TSUKI_COMPARE_PROMPT: ${{ inputs.prompt }}
+          TSUKI_COMPARE_SIZE: ${{ inputs.size }}
+          TSUKI_COMPARE_STEPS: ${{ inputs.steps }}
         run: |
           set +e
           node tests/quality-compare.mjs > "${{ runner.temp }}/compare.txt" 2>&1
