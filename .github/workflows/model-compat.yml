@@ -26,7 +26,15 @@ jobs:
         env:
           TSUKI_HOME: ${{ runner.temp }}/tsuki-load
           TSUKI_SD_BIN: ${{ github.workspace }}/bin/sd-cli.exe
-        run: node tests/loadtest.mjs ${{ matrix.case }} 2>&1 | tee ${{ runner.temp }}/loadtest-${{ matrix.case }}.txt
+        # No `| tee` here. The runner's bash uses -o pipefail, so any nonzero link in the
+        # pipeline marks a passing run red. Redirect, print, then exit with the test
+        # script's own status so the check mark means what the checks say.
+        run: |
+          set +e
+          node tests/loadtest.mjs ${{ matrix.case }} > "${{ runner.temp }}/loadtest-${{ matrix.case }}.txt" 2>&1
+          status=$?
+          cat "${{ runner.temp }}/loadtest-${{ matrix.case }}.txt"
+          exit $status
       - uses: actions/upload-artifact@v4
         if: always()
         with:

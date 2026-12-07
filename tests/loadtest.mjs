@@ -91,4 +91,5 @@ showLogs();
 server.close();
 const failed = results.filter((r) => !r[1]);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed for ${which}`);
-process.exit(failed.length ? 1 : 0);
+// green only when checks actually ran and all of them passed
+process.exit(results.length > 0 && failed.length === 0 ? 0 : 1);
